@@ -922,6 +922,11 @@ pub struct ServerSection {
     /// `context.currency` is absent. Unset, such requests get a UCP error.
     #[serde(default)]
     pub ucp_catalog_currency: Option<String>,
+    /// Browser origins allowed to call the MCP endpoints: a comma-separated
+    /// list of `scheme://host[:port]`, or `*`. Unset, any request carrying an
+    /// `Origin` header is refused (requests without one are unaffected).
+    #[serde(default)]
+    pub mcp_allowed_origins: Option<String>,
     /// HMAC key that binds MPP `Payment` challenges on checkout. Set, MPP
     /// checkouts must answer a `402` challenge; unset, they are not challenged.
     #[serde(default)]
@@ -970,6 +975,13 @@ impl ServerSection {
     }
 
     /// Parse and check the configured payment handler registry.
+    /// `MCP_ALLOWED_ORIGINS`, parsed and checked.
+    pub fn mcp_allowed_origins(&self) -> Result<crate::mcp_transport::AllowedOrigins, String> {
+        crate::mcp_transport::AllowedOrigins::parse(
+            self.mcp_allowed_origins.as_deref().unwrap_or_default(),
+        )
+    }
+
     /// `UCP_CATALOG_CURRENCY`, normalised to upper case; it must be a
     /// three-letter ISO 4217 code.
     pub fn catalog_currency(&self) -> Result<Option<String>, String> {
@@ -1065,6 +1077,7 @@ impl Default for ServerSection {
             ucp_payment_handlers: None,
             ucp_default_merchant_id: None,
             ucp_catalog_currency: None,
+            mcp_allowed_origins: None,
             mpp_challenge_secret: None,
             mpp_realm: None,
             mpp_challenge_ttl_secs: None,
@@ -1150,6 +1163,10 @@ impl ServerConfig {
         if let Ok(v) = std::env::var("UCP_CATALOG_CURRENCY") {
             let t = v.trim().to_string();
             self.server.ucp_catalog_currency = (!t.is_empty()).then_some(t);
+        }
+        if let Ok(v) = std::env::var("MCP_ALLOWED_ORIGINS") {
+            let t = v.trim().to_string();
+            self.server.mcp_allowed_origins = (!t.is_empty()).then_some(t);
         }
         if let Ok(v) = std::env::var("MPP_CHALLENGE_SECRET") {
             let t = v.trim().to_string();
@@ -1584,6 +1601,31 @@ mod tests {
         };
         let err = bad.catalog_currency().unwrap_err();
         assert!(err.contains("UCP_CATALOG_CURRENCY"), "got: {err}");
+    }
+
+    #[test]
+    fn mcp_allowed_origins_default_to_none_and_are_validated() {
+        assert!(ServerSection::default()
+            .mcp_allowed_origins()
+            .unwrap()
+            .is_empty());
+        let server = ServerSection {
+            mcp_allowed_origins: Some("https://agent.example, http://localhost:6274".to_string()),
+            ..Default::default()
+        };
+        assert_eq!(
+            server.mcp_allowed_origins().unwrap(),
+            crate::mcp_transport::AllowedOrigins::List(vec![
+                "https://agent.example".to_string(),
+                "http://localhost:6274".to_string(),
+            ])
+        );
+        let bad = ServerSection {
+            mcp_allowed_origins: Some("https://agent.example/mcp".to_string()),
+            ..Default::default()
+        };
+        let err = bad.mcp_allowed_origins().unwrap_err();
+        assert!(err.contains("MCP_ALLOWED_ORIGINS"), "got: {err}");
     }
 
     #[test]

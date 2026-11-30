@@ -39,6 +39,10 @@ pub struct AppState {
     /// Currency UCP catalog prices are given in when the request's
     /// `context.currency` is absent (`UCP_CATALOG_CURRENCY`).
     pub catalog_currency: Option<String>,
+    /// Browser origins allowed to call the MCP endpoints
+    /// (`MCP_ALLOWED_ORIGINS`). Requests without an `Origin` header are not
+    /// affected.
+    pub mcp_allowed_origins: crate::mcp_transport::AllowedOrigins,
 }
 
 impl AppState {
@@ -62,12 +66,22 @@ impl AppState {
             mpp: None,
             default_merchant_id: None,
             catalog_currency: None,
+            mcp_allowed_origins: crate::mcp_transport::AllowedOrigins::default(),
         }
     }
 
     /// Merchant used for UCP carts and checkouts that name none.
     pub fn with_default_merchant_id(mut self, merchant_id: String) -> Self {
         self.default_merchant_id = Some(merchant_id);
+        self
+    }
+
+    /// Browser origins allowed to call the MCP endpoints.
+    pub fn with_mcp_allowed_origins(
+        mut self,
+        origins: crate::mcp_transport::AllowedOrigins,
+    ) -> Self {
+        self.mcp_allowed_origins = origins;
         self
     }
 

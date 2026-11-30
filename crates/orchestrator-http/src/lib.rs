@@ -5,6 +5,7 @@ pub mod auth;
 pub mod config;
 pub mod dto;
 pub mod error;
+pub mod mcp_transport;
 pub mod mpp;
 pub mod observability;
 pub mod openapi;

@@ -1345,16 +1345,51 @@ async fn refund_payment(
     }))
 }
 
-/// POST /api/v1/mcp/message -- MCP JSON-RPC message endpoint.
+/// POST /api/v1/mcp/message -- the native MCP server, one JSON-RPC message
+/// per request (Streamable HTTP, JSON responses).
 async fn mcp_message(
-    AuthContextExtractor(auth_ctx): AuthContextExtractor,
     State(state): State<AppState>,
+    auth: Result<AuthContextExtractor, ApiError>,
     headers: HeaderMap,
-    Json(request): Json<orchestrator_mcp::JsonRpcRequest>,
-) -> Json<orchestrator_mcp::JsonRpcResponse> {
+    body: axum::body::Bytes,
+) -> Response {
+    let message = serde_json::from_slice::<serde_json::Value>(&body).ok();
+    let era = match crate::mcp_transport::check(&state, &headers, message.as_ref()) {
+        Ok(era) => era,
+        Err(rejection) => return rejection.into_response(),
+    };
+    let AuthContextExtractor(auth_ctx) = match auth {
+        Ok(auth) => auth,
+        Err(error) => return error.into_response(),
+    };
+    let Some(message) = message else {
+        return crate::mcp_transport::rpc_error(
+            axum::http::StatusCode::BAD_REQUEST,
+            Some(serde_json::Value::Null),
+            -32700,
+            "Parse error",
+            None,
+        );
+    };
+    // A notification gets no response body.
+    if message.get("id").is_none() && message.get("method").is_some() {
+        return axum::http::StatusCode::ACCEPTED.into_response();
+    }
+    let id = message.get("id").cloned();
+    let request = match serde_json::from_value::<orchestrator_mcp::JsonRpcRequest>(message) {
+        Ok(request) => request,
+        Err(_) => {
+            return crate::mcp_transport::rpc_error(
+                axum::http::StatusCode::BAD_REQUEST,
+                Some(id.unwrap_or_default()),
+                -32600,
+                "Invalid Request",
+                None,
+            )
+        }
+    };
     let header_version = headers
-        .get("MCP-Protocol-Version")
-        .or_else(|| headers.get("mcp-protocol-version"))
+        .get("mcp-protocol-version")
         .and_then(|v| v.to_str().ok());
     let response = orchestrator_mcp::handle_mcp_request_with_version(
         &request,
@@ -1363,7 +1398,7 @@ async fn mcp_message(
         header_version,
     )
     .await;
-    Json(response)
+    crate::mcp_transport::finish(era, &request.method, Json(response).into_response()).await
 }
 
 async fn accept_incoming_event(
