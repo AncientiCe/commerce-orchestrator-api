@@ -36,13 +36,17 @@ config:
     maxAttempts: 8
     drainTimeoutSecs: 30
   # Any other non-secret variables, e.g. MPP_REALM, AP2_TRUSTED_ISSUERS,
-  # UCP_PAYMENT_HANDLERS, EMBEDDED_CHECKOUT_URL, and for standard UCP agents
-  # (which send no merchant or currency):
+  # UCP_PAYMENT_HANDLERS, EMBEDDED_CHECKOUT_URL, and for standard UCP and ACP
+  # agents (which send no merchant, and for UCP catalogs and ACP carts no
+  # currency). UCP_DEFAULT_MERCHANT_ID is the default merchant for every
+  # protocol whose payloads carry none:
   #   UCP_DEFAULT_MERCHANT_ID: "shop-main"
   #   UCP_CATALOG_CURRENCY: "USD"
   # UCP platform profile negotiation (off by default; lenient never refuses,
   # strict refuses as UCP requires). Needs egress on 443 to platform hosts:
   #   UCP_PROFILE_NEGOTIATION: "lenient"
+  # and for MCP clients that run in a browser (server-side agents need nothing):
+  #   MCP_ALLOWED_ORIGINS: "https://agent.example.com"
   extraEnv: {}
 
 # Downstream provider base URLs (no trailing slash). The six required ones

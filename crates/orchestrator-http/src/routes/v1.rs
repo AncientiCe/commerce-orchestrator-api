@@ -23,14 +23,9 @@ use axum::{
     Json, Router,
 };
 use orchestrator_api::{
-    add_item_commands, add_item_commands_for_acp_cart, build_embedded_checkout_link,
-    cancel_cart_command, complete_to_checkout_request, create_cart_command,
-    create_cart_command_for_acp_cart, default_payment_handlers, delegate_payment_response,
-    get_cart_command, negotiate_a2a_version, negotiate_acp_version, normalize_a2a_cart_envelope,
-    normalize_a2a_checkout_envelope, normalize_a2a_identity_link_envelope, parse_acp_cart_id,
-    parse_acp_session_id, projection_to_acp_cart, projection_to_acp_session,
-    redact_checkout_request, start_checkout_command, AcpCartCreateRequest, AcpCartUpdateRequest,
-    AcpCheckoutSessionCreateRequest, AcpCheckoutSessionUpdateRequest, AcpCompleteSessionRequest,
+    build_embedded_checkout_link, default_payment_handlers, delegate_payment_response,
+    negotiate_a2a_version, negotiate_acp_version, normalize_a2a_cart_envelope,
+    normalize_a2a_checkout_envelope, normalize_a2a_identity_link_envelope, redact_checkout_request,
     AcpDelegatePaymentRequest, AuthContext, FacadeError, PaymentHandlerDescriptor,
 };
 use orchestrator_core::contract::{
@@ -89,22 +84,33 @@ pub fn routes() -> Router<AppState> {
         .route("/ucp/catalog/lookup", post(ucp_catalog_lookup))
         .route("/ucp/catalog/product", post(ucp_catalog_product))
         .route("/ucp/orders/{id}", get(ucp_get_order))
-        .route("/acp/checkout_sessions", post(acp_create_session))
-        .route("/acp/checkout_sessions/{id}", get(acp_get_session))
-        .route("/acp/checkout_sessions/{id}", put(acp_update_session))
+        // ACP 2026-04-17 REST binding (openapi.agentic_checkout.yaml,
+        // openapi.cart.yaml). Sessions update with POST; the earlier PUT stays.
+        .route(
+            "/acp/checkout_sessions",
+            post(super::acp::create_checkout_session),
+        )
+        .route(
+            "/acp/checkout_sessions/{id}",
+            get(super::acp::get_checkout_session)
+                .post(super::acp::update_checkout_session)
+                .put(super::acp::update_checkout_session),
+        )
         .route(
             "/acp/checkout_sessions/{id}/complete",
-            post(acp_complete_session),
+            post(super::acp::complete_checkout_session),
         )
         .route(
             "/acp/checkout_sessions/{id}/cancel",
-            post(acp_cancel_session),
+            post(super::acp::cancel_checkout_session),
         )
         .route("/acp/delegate_payment", post(acp_delegate_payment))
-        .route("/acp/carts", post(acp_create_cart))
-        .route("/acp/carts/{id}", get(acp_get_cart))
-        .route("/acp/carts/{id}", put(acp_update_cart_endpoint))
-        .route("/acp/carts/{id}/cancel", post(acp_cancel_cart_endpoint))
+        .route("/acp/carts", post(super::acp::create_cart))
+        .route(
+            "/acp/carts/{id}",
+            get(super::acp::get_cart).put(super::acp::update_cart),
+        )
+        .route("/acp/carts/{id}/cancel", post(super::acp::cancel_cart))
         .route("/checkout/execute", post(execute_checkout))
         .route("/a2a/checkout", post(a2a_execute_checkout))
         .route("/a2a/cart", post(a2a_dispatch_cart_command))
@@ -143,6 +149,7 @@ pub fn routes() -> Router<AppState> {
         .route("/payments/refund", post(refund_payment))
         .route("/mcp/message", post(mcp_message))
         .route("/ucp/mcp", post(super::ucp_mcp::post_message))
+        .route("/acp/mcp", post(super::acp_mcp::post_message))
         .route("/events/incoming", post(accept_incoming_event))
         .route("/ops/outbox/process", post(process_outbox))
         .route("/ops/dead-letter", get(list_dead_letter))
@@ -869,304 +876,6 @@ async fn ucp_get_payment_handler(
     Ok(Json(handler))
 }
 
-async fn acp_create_session(
-    AuthContextExtractor(auth): AuthContextExtractor,
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    Json(req): Json<AcpCheckoutSessionCreateRequest>,
-) -> Result<Json<serde_json::Value>, ApiError> {
-    acp_version_from_headers(&headers)?;
-    require_acp_idempotency_key(&headers)?;
-    let mut projection = state
-        .facade
-        .dispatch_cart_command_for_tenant(&auth.tenant_id, create_cart_command(&req), None)
-        .await?;
-    let cart_id = projection.cart_id;
-    for cmd in add_item_commands(&req) {
-        projection = state
-            .facade
-            .dispatch_cart_command_for_tenant(&auth.tenant_id, cmd, Some(cart_id))
-            .await?;
-    }
-    orchestrator_observability::incr("acp_checkout_session_create_total");
-    Ok(Json(
-        serde_json::to_value(projection_to_acp_session(&projection)).unwrap(),
-    ))
-}
-
-async fn acp_get_session(
-    AuthContextExtractor(auth): AuthContextExtractor,
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    Path(id): Path<String>,
-) -> Result<Json<serde_json::Value>, ApiError> {
-    acp_version_from_headers(&headers)?;
-    let cart_id = parse_acp_session_id(&id).map_err(ApiError::BadRequest)?;
-    let projection = state
-        .facade
-        .dispatch_cart_command_for_tenant(&auth.tenant_id, get_cart_command(cart_id), None)
-        .await?;
-    orchestrator_observability::incr("acp_checkout_session_get_total");
-    Ok(Json(
-        serde_json::to_value(projection_to_acp_session(&projection)).unwrap(),
-    ))
-}
-
-async fn acp_update_session(
-    AuthContextExtractor(auth): AuthContextExtractor,
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    Path(id): Path<String>,
-    Json(req): Json<AcpCheckoutSessionUpdateRequest>,
-) -> Result<Json<serde_json::Value>, ApiError> {
-    acp_version_from_headers(&headers)?;
-    let cart_id = parse_acp_session_id(&id).map_err(ApiError::BadRequest)?;
-    let mut projection = state
-        .facade
-        .dispatch_cart_command_for_tenant(&auth.tenant_id, get_cart_command(cart_id), None)
-        .await?;
-    let desired: HashSet<String> = req
-        .line_items
-        .iter()
-        .filter_map(|line| line.id.clone())
-        .collect();
-    let current_ids: Vec<String> = projection
-        .lines
-        .iter()
-        .map(|line| line.line_id.clone())
-        .collect();
-    for line_id in current_ids {
-        if !desired.contains(&line_id) {
-            projection = state
-                .facade
-                .dispatch_cart_command_for_tenant(
-                    &auth.tenant_id,
-                    CartCommand::RemoveItem(RemoveItemPayload { line_id }),
-                    Some(cart_id),
-                )
-                .await?;
-        }
-    }
-    for line in req.line_items {
-        projection = if let Some(line_id) = line.id {
-            state
-                .facade
-                .dispatch_cart_command_for_tenant(
-                    &auth.tenant_id,
-                    CartCommand::UpdateItemQty(UpdateItemQtyPayload {
-                        line_id,
-                        quantity: line.quantity,
-                    }),
-                    Some(cart_id),
-                )
-                .await?
-        } else {
-            state
-                .facade
-                .dispatch_cart_command_for_tenant(
-                    &auth.tenant_id,
-                    CartCommand::AddItem(AddItemPayload {
-                        item_id: line.item.id,
-                        quantity: line.quantity,
-                    }),
-                    Some(cart_id),
-                )
-                .await?
-        };
-    }
-    orchestrator_observability::incr("acp_checkout_session_update_total");
-    Ok(Json(
-        serde_json::to_value(projection_to_acp_session(&projection)).unwrap(),
-    ))
-}
-
-async fn acp_complete_session(
-    AuthContextExtractor(auth_ctx): AuthContextExtractor,
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    Path(id): Path<String>,
-    Json(req): Json<AcpCompleteSessionRequest>,
-) -> Result<Json<TransactionResultDto>, ApiError> {
-    acp_version_from_headers(&headers)?;
-    require_acp_idempotency_key(&headers)?;
-    let cart_id = parse_acp_session_id(&id).map_err(ApiError::BadRequest)?;
-    let projection = state
-        .facade
-        .dispatch_cart_command_for_tenant(&auth_ctx.tenant_id, get_cart_command(cart_id), None)
-        .await?;
-    let _ = state
-        .facade
-        .dispatch_cart_command_for_tenant(
-            &auth_ctx.tenant_id,
-            start_checkout_command(cart_id, projection.version),
-            Some(cart_id),
-        )
-        .await?;
-    let checkout =
-        complete_to_checkout_request(cart_id, projection.version, &projection.currency, &req);
-    let result = state
-        .facade
-        .execute_checkout_authorized(&auth_ctx, checkout)
-        .await?;
-    orchestrator_observability::incr("acp_checkout_session_complete_total");
-    Ok(Json(result.into()))
-}
-
-async fn acp_cancel_session(
-    AuthContextExtractor(auth): AuthContextExtractor,
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    Path(id): Path<String>,
-) -> Result<Json<serde_json::Value>, ApiError> {
-    acp_version_from_headers(&headers)?;
-    require_acp_idempotency_key(&headers)?;
-    let cart_id = parse_acp_session_id(&id).map_err(ApiError::BadRequest)?;
-    let projection = state
-        .facade
-        .dispatch_cart_command_for_tenant(&auth.tenant_id, cancel_cart_command(cart_id), None)
-        .await?;
-    orchestrator_observability::incr("acp_checkout_session_cancel_total");
-    Ok(Json(
-        serde_json::to_value(projection_to_acp_session(&projection)).unwrap(),
-    ))
-}
-
-/// ACP Cart Capability (added `2026-04-17`): pre-checkout basket state, decoupled from the
-/// checkout session. `POST /api/v1/acp/carts` creates a cart with estimated pricing.
-async fn acp_create_cart(
-    AuthContextExtractor(auth): AuthContextExtractor,
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    Json(req): Json<AcpCartCreateRequest>,
-) -> Result<Json<serde_json::Value>, ApiError> {
-    acp_version_from_headers(&headers)?;
-    require_acp_idempotency_key(&headers)?;
-    let mut projection = state
-        .facade
-        .dispatch_cart_command_for_tenant(
-            &auth.tenant_id,
-            create_cart_command_for_acp_cart(&req),
-            None,
-        )
-        .await?;
-    let cart_id = projection.cart_id;
-    for cmd in add_item_commands_for_acp_cart(&req) {
-        projection = state
-            .facade
-            .dispatch_cart_command_for_tenant(&auth.tenant_id, cmd, Some(cart_id))
-            .await?;
-    }
-    orchestrator_observability::incr("acp_cart_create_total");
-    Ok(Json(
-        serde_json::to_value(projection_to_acp_cart(&projection)).unwrap(),
-    ))
-}
-
-async fn acp_get_cart(
-    AuthContextExtractor(auth): AuthContextExtractor,
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    Path(id): Path<String>,
-) -> Result<Json<serde_json::Value>, ApiError> {
-    acp_version_from_headers(&headers)?;
-    let cart_id = parse_acp_cart_id(&id).map_err(ApiError::BadRequest)?;
-    let projection = state
-        .facade
-        .dispatch_cart_command_for_tenant(&auth.tenant_id, get_cart_command(cart_id), None)
-        .await?;
-    orchestrator_observability::incr("acp_cart_get_total");
-    Ok(Json(
-        serde_json::to_value(projection_to_acp_cart(&projection)).unwrap(),
-    ))
-}
-
-async fn acp_update_cart_endpoint(
-    AuthContextExtractor(auth): AuthContextExtractor,
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    Path(id): Path<String>,
-    Json(req): Json<AcpCartUpdateRequest>,
-) -> Result<Json<serde_json::Value>, ApiError> {
-    acp_version_from_headers(&headers)?;
-    let cart_id = parse_acp_cart_id(&id).map_err(ApiError::BadRequest)?;
-    let mut projection = state
-        .facade
-        .dispatch_cart_command_for_tenant(&auth.tenant_id, get_cart_command(cart_id), None)
-        .await?;
-    let desired: HashSet<String> = req
-        .line_items
-        .iter()
-        .filter_map(|line| line.id.clone())
-        .collect();
-    let current_ids: Vec<String> = projection
-        .lines
-        .iter()
-        .map(|line| line.line_id.clone())
-        .collect();
-    for line_id in current_ids {
-        if !desired.contains(&line_id) {
-            projection = state
-                .facade
-                .dispatch_cart_command_for_tenant(
-                    &auth.tenant_id,
-                    CartCommand::RemoveItem(RemoveItemPayload { line_id }),
-                    Some(cart_id),
-                )
-                .await?;
-        }
-    }
-    for line in req.line_items {
-        projection = if let Some(line_id) = line.id {
-            state
-                .facade
-                .dispatch_cart_command_for_tenant(
-                    &auth.tenant_id,
-                    CartCommand::UpdateItemQty(UpdateItemQtyPayload {
-                        line_id,
-                        quantity: line.quantity,
-                    }),
-                    Some(cart_id),
-                )
-                .await?
-        } else {
-            state
-                .facade
-                .dispatch_cart_command_for_tenant(
-                    &auth.tenant_id,
-                    CartCommand::AddItem(AddItemPayload {
-                        item_id: line.item.id,
-                        quantity: line.quantity,
-                    }),
-                    Some(cart_id),
-                )
-                .await?
-        };
-    }
-    orchestrator_observability::incr("acp_cart_update_total");
-    Ok(Json(
-        serde_json::to_value(projection_to_acp_cart(&projection)).unwrap(),
-    ))
-}
-
-async fn acp_cancel_cart_endpoint(
-    AuthContextExtractor(auth): AuthContextExtractor,
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    Path(id): Path<String>,
-) -> Result<Json<serde_json::Value>, ApiError> {
-    acp_version_from_headers(&headers)?;
-    require_acp_idempotency_key(&headers)?;
-    let cart_id = parse_acp_cart_id(&id).map_err(ApiError::BadRequest)?;
-    let projection = state
-        .facade
-        .dispatch_cart_command_for_tenant(&auth.tenant_id, cancel_cart_command(cart_id), None)
-        .await?;
-    orchestrator_observability::incr("acp_cart_cancel_total");
-    Ok(Json(
-        serde_json::to_value(projection_to_acp_cart(&projection)).unwrap(),
-    ))
-}
-
 async fn acp_delegate_payment(
     AuthContextExtractor(auth): AuthContextExtractor,
     State(state): State<AppState>,
@@ -1465,16 +1174,51 @@ async fn refund_payment(
     }))
 }
 
-/// POST /api/v1/mcp/message -- MCP JSON-RPC message endpoint.
+/// POST /api/v1/mcp/message -- the native MCP server, one JSON-RPC message
+/// per request (Streamable HTTP, JSON responses).
 async fn mcp_message(
-    AuthContextExtractor(auth_ctx): AuthContextExtractor,
     State(state): State<AppState>,
+    auth: Result<AuthContextExtractor, ApiError>,
     headers: HeaderMap,
-    Json(request): Json<orchestrator_mcp::JsonRpcRequest>,
-) -> Json<orchestrator_mcp::JsonRpcResponse> {
+    body: axum::body::Bytes,
+) -> Response {
+    let message = serde_json::from_slice::<serde_json::Value>(&body).ok();
+    let era = match crate::mcp_transport::check(&state, &headers, message.as_ref()) {
+        Ok(era) => era,
+        Err(rejection) => return rejection.into_response(),
+    };
+    let AuthContextExtractor(auth_ctx) = match auth {
+        Ok(auth) => auth,
+        Err(error) => return error.into_response(),
+    };
+    let Some(message) = message else {
+        return crate::mcp_transport::rpc_error(
+            axum::http::StatusCode::BAD_REQUEST,
+            Some(serde_json::Value::Null),
+            -32700,
+            "Parse error",
+            None,
+        );
+    };
+    // A notification gets no response body.
+    if message.get("id").is_none() && message.get("method").is_some() {
+        return axum::http::StatusCode::ACCEPTED.into_response();
+    }
+    let id = message.get("id").cloned();
+    let request = match serde_json::from_value::<orchestrator_mcp::JsonRpcRequest>(message) {
+        Ok(request) => request,
+        Err(_) => {
+            return crate::mcp_transport::rpc_error(
+                axum::http::StatusCode::BAD_REQUEST,
+                Some(id.unwrap_or_default()),
+                -32600,
+                "Invalid Request",
+                None,
+            )
+        }
+    };
     let header_version = headers
-        .get("MCP-Protocol-Version")
-        .or_else(|| headers.get("mcp-protocol-version"))
+        .get("mcp-protocol-version")
         .and_then(|v| v.to_str().ok());
     let response = orchestrator_mcp::handle_mcp_request_with_version(
         &request,
@@ -1483,7 +1227,7 @@ async fn mcp_message(
         header_version,
     )
     .await;
-    Json(response)
+    crate::mcp_transport::finish(era, &request.method, Json(response).into_response()).await
 }
 
 async fn accept_incoming_event(

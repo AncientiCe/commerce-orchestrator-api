@@ -249,6 +249,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         Some(merchant_id) => state.with_default_merchant_id(merchant_id),
         None => state,
     };
+    let state = state.with_mcp_allowed_origins(server_config.server.mcp_allowed_origins()?);
     let state = match server_config.server.catalog_currency()? {
         Some(currency) => state.with_catalog_currency(currency),
         None => state,

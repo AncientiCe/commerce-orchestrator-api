@@ -313,7 +313,8 @@ async fn initialize_ping_and_notifications_follow_mcp() {
         .await;
     unsupported.assert_status(StatusCode::BAD_REQUEST);
     let body: Value = unsupported.json();
-    assert_eq!(body["error"]["code"], -32600);
+    // MCP 2026-07-28 UnsupportedProtocolVersionError.
+    assert_eq!(body["error"]["code"], -32022);
     assert!(body["error"]["data"]["supported"].is_array());
 }
 

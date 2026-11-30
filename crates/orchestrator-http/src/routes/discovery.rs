@@ -49,10 +49,14 @@ pub async fn well_known_ucp(
 pub(crate) const DISCOVERY_CACHE_CONTROL: [(header::HeaderName, &str); 1] = PROFILE_CACHE_CONTROL;
 
 pub async fn well_known_acp(State(state): State<AppState>) -> impl IntoResponse {
-    let document = build_acp_discovery_document(
+    let mut document = build_acp_discovery_document(
         &state.discovery_base_url,
         state.facade.supports_payment_delegation(),
     );
+    // This crate serves ACP's MCP binding (`/api/v1/acp/mcp`) on every deployment.
+    document
+        .transports
+        .push(super::acp_mcp::ACP_MCP_TRANSPORT.to_string());
     orchestrator_observability::incr("acp_discovery_document_total");
     (PROFILE_CACHE_CONTROL, Json(document))
 }

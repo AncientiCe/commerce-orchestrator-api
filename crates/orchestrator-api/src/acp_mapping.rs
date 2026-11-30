@@ -1,9 +1,10 @@
-//! ACP (Agentic Commerce Protocol) mapping: OpenAI/Stripe checkout session DTOs ↔ domain.
+//! ACP (Agentic Commerce Protocol) mapping shared by the HTTP bindings: version
+//! negotiation, identifiers, cart commands, delegate payment and discovery. The
+//! `2026-04-17` checkout session and cart bodies are built and validated in the
+//! HTTP crate against the vendored ACP JSON Schemas.
 
 use orchestrator_core::contract::{
-    AddItemPayload, CancelCartPayload, CartCommand, CartId, CartProjection, CheckoutRequest,
-    CreateCartPayload, CustomerHint, GetCartPayload, PaymentIntent, PaymentMethodType,
-    StartCheckoutPayload,
+    CancelCartPayload, CartCommand, CartId, GetCartPayload, StartCheckoutPayload,
 };
 use provider_contracts::DelegatedPayment;
 use serde::{Deserialize, Serialize};
@@ -55,70 +56,6 @@ impl AcpVersionError {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct AcpLineItem {
-    pub id: Option<String>,
-    pub item: AcpItemRef,
-    pub quantity: u32,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct AcpItemRef {
-    pub id: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct AcpCheckoutSessionCreateRequest {
-    pub merchant_id: String,
-    pub currency: String,
-    #[serde(default)]
-    pub line_items: Vec<AcpLineItem>,
-    #[serde(default)]
-    pub buyer: Option<AcpBuyer>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct AcpBuyer {
-    #[serde(default)]
-    pub email: Option<String>,
-    #[serde(default)]
-    pub full_name: Option<String>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct AcpCheckoutSessionUpdateRequest {
-    #[serde(default)]
-    pub line_items: Vec<AcpLineItem>,
-    #[serde(default)]
-    pub buyer: Option<AcpBuyer>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct AcpCompleteSessionRequest {
-    pub tenant_id: String,
-    pub merchant_id: String,
-    pub idempotency_key: String,
-    pub payment_data: AcpPaymentData,
-    #[serde(default)]
-    pub buyer: Option<AcpBuyer>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct AcpPaymentData {
-    pub token: String,
-    pub amount_minor: i64,
-    #[serde(default)]
-    pub payment_handler_id: Option<String>,
-    #[serde(default)]
-    pub ap2_consent_proof: Option<String>,
-    #[serde(default)]
-    pub payment_method_type: Option<String>,
-    #[serde(default)]
-    pub mpp_method: Option<String>,
-    #[serde(default)]
-    pub mpp_intent: Option<String>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AcpDelegatePaymentRequest {
     pub tenant_id: String,
     pub payment_method: AcpDelegatedPaymentMethod,
@@ -135,34 +72,6 @@ pub struct AcpDelegatedPaymentMethod {
     pub token: String,
     #[serde(default)]
     pub amount_minor: Option<i64>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct AcpCheckoutSessionResponse {
-    pub id: String,
-    pub status: String,
-    pub currency: String,
-    pub line_items: Vec<AcpSessionLine>,
-    pub totals: AcpTotals,
-    pub api_version: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct AcpSessionLine {
-    pub id: String,
-    pub item_id: String,
-    pub quantity: u32,
-    pub unit_amount: i64,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct AcpTotals {
-    pub subtotal_minor: i64,
-    pub tax_minor: i64,
-    /// Total deducted by applied adjustment codes, already reflected in `total_minor`.
-    #[serde(default)]
-    pub discount_minor: i64,
-    pub total_minor: i64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -202,133 +111,6 @@ pub fn parse_acp_cart_id(id: &str) -> Result<CartId, String> {
         .map_err(|e| format!("invalid cart id: {e}"))
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct AcpCartCreateRequest {
-    pub merchant_id: String,
-    pub currency: String,
-    #[serde(default)]
-    pub line_items: Vec<AcpLineItem>,
-    #[serde(default)]
-    pub buyer: Option<AcpBuyer>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct AcpCartUpdateRequest {
-    #[serde(default)]
-    pub line_items: Vec<AcpLineItem>,
-    #[serde(default)]
-    pub buyer: Option<AcpBuyer>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct AcpCartResponse {
-    pub id: String,
-    pub status: String,
-    pub currency: String,
-    pub line_items: Vec<AcpSessionLine>,
-    pub totals: AcpTotals,
-    pub api_version: String,
-}
-
-pub fn create_cart_command_for_acp_cart(req: &AcpCartCreateRequest) -> CartCommand {
-    CartCommand::CreateCart(CreateCartPayload {
-        merchant_id: req.merchant_id.clone(),
-        currency: req.currency.clone(),
-        tenant_id: None,
-    })
-}
-
-pub fn add_item_commands_for_acp_cart(req: &AcpCartCreateRequest) -> Vec<CartCommand> {
-    req.line_items
-        .iter()
-        .map(|line| {
-            CartCommand::AddItem(AddItemPayload {
-                item_id: line.item.id.clone(),
-                quantity: line.quantity,
-            })
-        })
-        .collect()
-}
-
-pub fn projection_to_acp_cart(projection: &CartProjection) -> AcpCartResponse {
-    let status = match projection.status {
-        orchestrator_core::contract::CartStatus::Cancelled => "canceled",
-        _ => "active",
-    };
-    AcpCartResponse {
-        id: cart_id_to_acp_cart_id(projection.cart_id),
-        status: status.to_string(),
-        currency: projection.currency.clone(),
-        line_items: projection
-            .lines
-            .iter()
-            .map(|line| AcpSessionLine {
-                id: line.line_id.clone(),
-                item_id: line.item_id.clone(),
-                quantity: line.quantity,
-                unit_amount: line.unit_price_minor,
-            })
-            .collect(),
-        totals: AcpTotals {
-            subtotal_minor: projection.subtotal_minor,
-            tax_minor: projection.tax_minor,
-            discount_minor: projection.discount_minor,
-            total_minor: projection.total_minor,
-        },
-        api_version: ACP_API_VERSION.to_string(),
-    }
-}
-
-pub fn projection_to_acp_session(projection: &CartProjection) -> AcpCheckoutSessionResponse {
-    let status = match projection.status {
-        orchestrator_core::contract::CartStatus::CheckoutReady => "ready_for_payment",
-        orchestrator_core::contract::CartStatus::Cancelled => "canceled",
-        _ => "open",
-    };
-    AcpCheckoutSessionResponse {
-        id: cart_id_to_acp_session_id(projection.cart_id),
-        status: status.to_string(),
-        currency: projection.currency.clone(),
-        line_items: projection
-            .lines
-            .iter()
-            .map(|line| AcpSessionLine {
-                id: line.line_id.clone(),
-                item_id: line.item_id.clone(),
-                quantity: line.quantity,
-                unit_amount: line.unit_price_minor,
-            })
-            .collect(),
-        totals: AcpTotals {
-            subtotal_minor: projection.subtotal_minor,
-            tax_minor: projection.tax_minor,
-            discount_minor: projection.discount_minor,
-            total_minor: projection.total_minor,
-        },
-        api_version: ACP_API_VERSION.to_string(),
-    }
-}
-
-pub fn create_cart_command(req: &AcpCheckoutSessionCreateRequest) -> CartCommand {
-    CartCommand::CreateCart(CreateCartPayload {
-        merchant_id: req.merchant_id.clone(),
-        currency: req.currency.clone(),
-        tenant_id: None,
-    })
-}
-
-pub fn add_item_commands(req: &AcpCheckoutSessionCreateRequest) -> Vec<CartCommand> {
-    req.line_items
-        .iter()
-        .map(|line| {
-            CartCommand::AddItem(AddItemPayload {
-                item_id: line.item.id.clone(),
-                quantity: line.quantity,
-            })
-        })
-        .collect()
-}
-
 pub fn get_cart_command(cart_id: CartId) -> CartCommand {
     CartCommand::GetCart(GetCartPayload { cart_id })
 }
@@ -342,45 +124,6 @@ pub fn start_checkout_command(cart_id: CartId, cart_version: u64) -> CartCommand
         cart_id,
         cart_version,
     })
-}
-
-pub fn complete_to_checkout_request(
-    cart_id: CartId,
-    cart_version: u64,
-    currency: &str,
-    req: &AcpCompleteSessionRequest,
-) -> CheckoutRequest {
-    let method = req
-        .payment_data
-        .payment_method_type
-        .as_deref()
-        .and_then(|m| match m.to_ascii_lowercase().as_str() {
-            "ap2" => Some(PaymentMethodType::Ap2),
-            "mpp" => Some(PaymentMethodType::Mpp),
-            _ => None,
-        });
-    CheckoutRequest {
-        tenant_id: req.tenant_id.clone(),
-        merchant_id: req.merchant_id.clone(),
-        cart_id,
-        cart_version,
-        currency: currency.to_string(),
-        customer: req.buyer.as_ref().map(|b| CustomerHint {
-            email: b.email.clone(),
-            full_name: b.full_name.clone(),
-        }),
-        location: None,
-        payment_intent: PaymentIntent {
-            amount_minor: req.payment_data.amount_minor,
-            token_or_reference: req.payment_data.token.clone(),
-            ap2_consent_proof: req.payment_data.ap2_consent_proof.clone(),
-            payment_handler_id: req.payment_data.payment_handler_id.clone(),
-            payment_method_type: method,
-            mpp_method: req.payment_data.mpp_method.clone(),
-            mpp_intent: req.payment_data.mpp_intent.clone(),
-        },
-        idempotency_key: req.idempotency_key.clone(),
-    }
 }
 
 /// ACP discovery document (`GET /.well-known/acp.json`, added `2026-04-17`): advertises the

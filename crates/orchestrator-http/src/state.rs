@@ -45,6 +45,10 @@ pub struct AppState {
     /// Replies to recent UCP A2A messages, so a retried `messageId` is
     /// answered again instead of applied twice.
     pub(crate) a2a_replay: Arc<crate::routes::ReplayCache>,
+    /// Browser origins allowed to call the MCP endpoints
+    /// (`MCP_ALLOWED_ORIGINS`). Requests without an `Origin` header are not
+    /// affected.
+    pub mcp_allowed_origins: crate::mcp_transport::AllowedOrigins,
 }
 
 impl AppState {
@@ -70,12 +74,22 @@ impl AppState {
             catalog_currency: None,
             ucp_negotiation: None,
             a2a_replay: Arc::default(),
+            mcp_allowed_origins: crate::mcp_transport::AllowedOrigins::default(),
         }
     }
 
     /// Merchant used for UCP carts and checkouts that name none.
     pub fn with_default_merchant_id(mut self, merchant_id: String) -> Self {
         self.default_merchant_id = Some(merchant_id);
+        self
+    }
+
+    /// Browser origins allowed to call the MCP endpoints.
+    pub fn with_mcp_allowed_origins(
+        mut self,
+        origins: crate::mcp_transport::AllowedOrigins,
+    ) -> Self {
+        self.mcp_allowed_origins = origins;
         self
     }
 

@@ -40,6 +40,7 @@ use super::v1::{
 use crate::auth::AuthContextExtractor;
 use crate::dto::{UcpCartRequestDto, UcpCartResponseDto, UcpEnvelopeDto};
 use crate::error::ApiError;
+use crate::mcp_transport;
 use crate::state::AppState;
 use crate::ucp_negotiation::{tool_capability, NegotiationError};
 
@@ -189,7 +190,26 @@ pub async fn post_message(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    let Ok(message) = serde_json::from_slice::<Value>(&body) else {
+    let message = serde_json::from_slice::<Value>(&body).ok();
+    let era = match mcp_transport::check(&state, &headers, message.as_ref()) {
+        Ok(era) => era,
+        Err(rejection) => return rejection.into_response(),
+    };
+    let method = message
+        .as_ref()
+        .and_then(|m| m["method"].as_str())
+        .unwrap_or_default()
+        .to_string();
+    let response = respond(&state, auth, message).await;
+    mcp_transport::finish(era, &method, response).await
+}
+
+async fn respond(
+    state: &AppState,
+    auth: Result<AuthContextExtractor, ApiError>,
+    message: Option<Value>,
+) -> Response {
+    let Some(message) = message else {
         orchestrator_observability::incr("ucp_mcp_parse_error_total");
         return rpc_error(
             StatusCode::BAD_REQUEST,
@@ -209,21 +229,6 @@ pub async fn post_message(
             None,
         );
     };
-    if let Some(version) = headers
-        .get("mcp-protocol-version")
-        .and_then(|v| v.to_str().ok())
-    {
-        if !MCP_SUPPORTED_VERSIONS.contains(&version.trim()) {
-            orchestrator_observability::incr("ucp_mcp_version_unsupported_total");
-            return rpc_error(
-                StatusCode::BAD_REQUEST,
-                id.unwrap_or(Value::Null),
-                INVALID_REQUEST,
-                "Unsupported protocol version",
-                Some(json!({ "supported": MCP_SUPPORTED_VERSIONS, "requested": version })),
-            );
-        }
-    }
     let auth = match auth {
         Ok(AuthContextExtractor(auth)) => auth,
         Err(error) => {
@@ -268,7 +273,7 @@ pub async fn post_message(
             let tools: Vec<&Value> = TOOLS.iter().map(|tool| &tool.definition).collect();
             rpc_result(id, json!({ "tools": tools }))
         }
-        "tools/call" => call_tool(&state, &auth, &params).await.into_rpc(id),
+        "tools/call" => call_tool(state, &auth, &params).await.into_rpc(id),
         _ => rpc_error(
             StatusCode::OK,
             id,
