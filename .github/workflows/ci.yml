@@ -102,10 +102,19 @@ jobs:
       - name: Doc tests
         run: cargo test --workspace --doc
 
+  # The release image is published for both platforms by image.yml, so build
+  # and smoke-test both here, natively, before anything is tagged.
   docker:
-    name: Docker build and smoke
-    runs-on: ubuntu-latest
+    name: Docker build and smoke (${{ matrix.platform }})
+    runs-on: ${{ matrix.runner }}
     needs: [rust]
+    strategy:
+      matrix:
+        include:
+          - platform: linux/amd64
+            runner: ubuntu-24.04
+          - platform: linux/arm64
+            runner: ubuntu-24.04-arm
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -119,9 +128,10 @@ jobs:
           context: .
           push: false
           load: true
+          platforms: ${{ matrix.platform }}
           tags: orchestrator-api:ci
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          cache-from: type=gha,scope=ci-${{ matrix.runner }}
+          cache-to: type=gha,scope=ci-${{ matrix.runner }},mode=max
 
       - name: Smoke test (run container, health check)
         run: |
@@ -133,3 +143,15 @@ jobs:
           curl -sf http://localhost:8080/health/live
           curl -sf http://localhost:8080/health/ready
           docker stop orch
+
+  workflows:
+    name: Workflow lint (actionlint)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: actionlint
+        uses: docker://rhysd/actionlint:1.7.12
+        with:
+          args: -color
