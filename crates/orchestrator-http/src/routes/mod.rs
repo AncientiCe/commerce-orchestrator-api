@@ -4,6 +4,8 @@ mod a2a;
 mod discovery;
 mod health;
 mod ucp_mcp;
+
+pub(crate) use ucp_mcp::iso_currency;
 mod v1;
 
 use axum::middleware;

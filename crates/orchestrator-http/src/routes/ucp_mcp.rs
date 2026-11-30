@@ -40,7 +40,7 @@ use super::v1::{
     run_ucp_update_cart, run_ucp_update_checkout, start_ucp_checkout,
 };
 use crate::auth::AuthContextExtractor;
-use crate::dto::{UcpCartRequestDto, UcpCartResponseDto};
+use crate::dto::{UcpCartRequestDto, UcpCartResponseDto, UcpEnvelopeDto};
 use crate::error::ApiError;
 use crate::state::AppState;
 
@@ -51,6 +51,9 @@ const OPENRPC: &str =
 
 /// OpenRPC methods this deployment serves as tools.
 const SERVED_TOOLS: &[&str] = &[
+    "search_catalog",
+    "lookup_catalog",
+    "get_product",
     "create_checkout",
     "get_checkout",
     "update_checkout",
@@ -530,6 +533,9 @@ async fn run_tool(
             }
         }
         "get_order" => to_value(run_ucp_get_order(state, auth, &id()?).await?),
+        "search_catalog" => search_catalog(state, &arguments["catalog"]).await?,
+        "lookup_catalog" => lookup_catalog(state, &arguments["catalog"]).await?,
+        "get_product" => get_product(state, &arguments["catalog"]).await?,
         other => {
             return Err(Failure::InvalidParams(format!("Unknown tool: {other}")));
         }
@@ -682,6 +688,147 @@ async fn complete_checkout(
         }
     }
     Ok(payload)
+}
+
+/// A three-letter ISO 4217 code, upper-cased.
+pub(crate) fn iso_currency(code: &str) -> Option<String> {
+    let code = code.trim();
+    (code.len() == 3 && code.chars().all(|c| c.is_ascii_alphabetic()))
+        .then(|| code.to_ascii_uppercase())
+}
+
+/// The currency catalog prices are given in: the request's `context.currency`,
+/// then the deployment's `UCP_CATALOG_CURRENCY`. The catalog provider returns
+/// minor-unit amounts without a currency, and UCP prices need one.
+fn catalog_currency(state: &AppState, catalog: &Value) -> Result<String, Failure> {
+    if let Some(requested) = catalog["context"]["currency"].as_str() {
+        return iso_currency(requested).ok_or_else(|| {
+            Failure::business(
+                "invalid_currency",
+                format!("context.currency {requested:?} is not a three-letter ISO 4217 code"),
+                "recoverable",
+            )
+        });
+    }
+    state.catalog_currency.clone().ok_or_else(|| {
+        Failure::business(
+            "currency_required",
+            "context.currency is required: send it or configure UCP_CATALOG_CURRENCY",
+            "recoverable",
+        )
+    })
+}
+
+/// A catalog item as a UCP product with one variant. `input` is the lookup
+/// identifier that resolved to it, for `lookup_catalog`'s correlation.
+fn ucp_product(
+    item: &provider_contracts::CatalogItem,
+    currency: &str,
+    input: Option<&str>,
+) -> Value {
+    let price = json!({ "amount": item.price_minor, "currency": currency });
+    let mut variant = json!({
+        "id": item.id,
+        "title": item.title,
+        "description": { "plain": item.title },
+        "price": price,
+    });
+    if let Some(input) = input {
+        variant["inputs"] = json!([{ "id": input, "match": "exact" }]);
+    }
+    json!({
+        "id": item.id,
+        "title": item.title,
+        "description": { "plain": item.title },
+        "price_range": { "min": price, "max": price },
+        "variants": [variant],
+    })
+}
+
+fn catalog_envelope(capability: &str) -> Value {
+    to_value(UcpEnvelopeDto::for_capabilities(&[capability]))
+}
+
+/// UCP `search_catalog`: free-text search through the catalog provider.
+/// Filters and pagination are not applied; every match is returned.
+async fn search_catalog(state: &AppState, catalog: &Value) -> Result<Value, Failure> {
+    let currency = catalog_currency(state, catalog)?;
+    let items = state
+        .facade
+        .search_catalog_items(catalog["query"].as_str())
+        .await
+        .map_err(ApiError::from)?;
+    orchestrator_observability::incr("ucp_catalog_search_total");
+    Ok(json!({
+        "ucp": catalog_envelope("dev.ucp.shopping.catalog.search"),
+        "products": items.iter().map(|item| ucp_product(item, &currency, None)).collect::<Vec<_>>(),
+    }))
+}
+
+/// UCP `lookup_catalog`: batch lookup by item id; identifiers that resolve to
+/// nothing are reported as `not_found` warnings beside the products found.
+async fn lookup_catalog(state: &AppState, catalog: &Value) -> Result<Value, Failure> {
+    let ids: Vec<String> = catalog["ids"]
+        .as_array()
+        .map(|ids| {
+            ids.iter()
+                .filter_map(|id| id.as_str().map(str::to_string))
+                .collect()
+        })
+        .ok_or_else(|| {
+            Failure::InvalidParams("catalog.ids must be an array of strings".to_string())
+        })?;
+    let currency = catalog_currency(state, catalog)?;
+    let items = state
+        .facade
+        .lookup_catalog_items(&ids)
+        .await
+        .map_err(ApiError::from)?;
+    let products: Vec<Value> = items
+        .iter()
+        .map(|item| ucp_product(item, &currency, Some(&item.id)))
+        .collect();
+    let messages: Vec<Value> = ids
+        .iter()
+        .filter(|id| !items.iter().any(|item| &item.id == *id))
+        .map(|id| {
+            json!({
+                "type": "warning",
+                "code": "not_found",
+                "content": format!("no product or variant {id}"),
+            })
+        })
+        .collect();
+    orchestrator_observability::incr("ucp_catalog_lookup_total");
+    let mut payload = json!({
+        "ucp": catalog_envelope("dev.ucp.shopping.catalog.lookup"),
+        "products": products,
+    });
+    if !messages.is_empty() {
+        payload["messages"] = Value::Array(messages);
+    }
+    Ok(payload)
+}
+
+/// UCP `get_product`: one product by id, or a `not_found` error response.
+async fn get_product(state: &AppState, catalog: &Value) -> Result<Value, Failure> {
+    let id = catalog["id"]
+        .as_str()
+        .ok_or_else(|| Failure::InvalidParams("catalog.id must be a string".to_string()))?;
+    let currency = catalog_currency(state, catalog)?;
+    let items = state
+        .facade
+        .lookup_catalog_items(&[id.to_string()])
+        .await
+        .map_err(ApiError::from)?;
+    let item = items.first().ok_or_else(|| {
+        Failure::business("not_found", format!("no product {id}"), "unrecoverable")
+    })?;
+    orchestrator_observability::incr("ucp_catalog_product_total");
+    Ok(json!({
+        "ucp": catalog_envelope("dev.ucp.shopping.catalog.lookup"),
+        "product": ucp_product(item, &currency, None),
+    }))
 }
 
 fn absolute_url(base: &str, path: &str) -> String {

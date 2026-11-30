@@ -177,9 +177,7 @@ async fn create_cart_with_lines(
     auth: &AuthContext,
     req: UcpCartRequestDto,
 ) -> Result<CartProjection, ApiError> {
-    let merchant_id = req
-        .merchant_id
-        .ok_or_else(|| ApiError::BadRequest("merchant_id is required".to_string()))?;
+    let merchant_id = resolve_merchant_id(req.merchant_id, state.default_merchant_id.as_deref())?;
     let mut projection = state
         .facade
         .dispatch_cart_command_for_tenant(
@@ -481,6 +479,24 @@ pub(crate) async fn run_ucp_get_order(
     }
     orchestrator_observability::incr("ucp_order_get_total");
     Ok(order.into())
+}
+
+/// UCP carts carry no merchant: the body's `merchant_id` wins, then the
+/// deployment's `UCP_DEFAULT_MERCHANT_ID`.
+fn resolve_merchant_id(
+    requested: Option<String>,
+    default: Option<&str>,
+) -> Result<String, ApiError> {
+    requested
+        .filter(|id| !id.trim().is_empty())
+        .or_else(|| default.map(str::to_string))
+        .ok_or_else(|| {
+            ApiError::BadRequestWithCode(
+                "merchant_id is required: send merchant_id or configure UCP_DEFAULT_MERCHANT_ID"
+                    .to_string(),
+                "MERCHANT_REQUIRED".to_string(),
+            )
+        })
 }
 
 fn parse_ucp_cart_id(id: &str) -> Result<CartId, ApiError> {
@@ -1418,4 +1434,35 @@ async fn run_reconciliation(
             })
             .collect(),
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::resolve_merchant_id;
+
+    #[test]
+    fn a_body_merchant_wins_over_the_default() {
+        let merchant = resolve_merchant_id(Some("m-body".to_string()), Some("m-default"));
+        assert_eq!(merchant.unwrap(), "m-body");
+    }
+
+    #[test]
+    fn the_default_merchant_fills_in_when_the_body_has_none() {
+        assert_eq!(
+            resolve_merchant_id(None, Some("m-default")).unwrap(),
+            "m-default"
+        );
+        assert_eq!(
+            resolve_merchant_id(Some(" ".to_string()), Some("m-default")).unwrap(),
+            "m-default"
+        );
+    }
+
+    #[test]
+    fn without_either_the_error_names_the_setting() {
+        let (status, code, message) = resolve_merchant_id(None, None).unwrap_err().parts();
+        assert_eq!(status, axum::http::StatusCode::BAD_REQUEST);
+        assert_eq!(code, "MERCHANT_REQUIRED");
+        assert!(message.contains("UCP_DEFAULT_MERCHANT_ID"));
+    }
 }

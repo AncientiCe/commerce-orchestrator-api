@@ -51,11 +51,15 @@ fn facade() -> orchestrator_api::OrchestratorFacade {
 }
 
 fn server() -> TestServer {
+    server_with(|state| state)
+}
+
+fn server_with(configure: impl FnOnce(AppState) -> AppState) -> TestServer {
     TestServer::new(
-        app::app().with_state(
-            AppState::new(facade())
-                .with_discovery_base_url("https://orchestrator.example.com".to_string()),
-        ),
+        app::app()
+            .with_state(configure(AppState::new(facade()).with_discovery_base_url(
+                "https://orchestrator.example.com".to_string(),
+            ))),
     )
 }
 
@@ -184,7 +188,10 @@ fn resolve_meta(schema: &Value, meta: &Value) -> Value {
     }
 }
 
-const CHECKOUT_CART_ORDER_TOOLS: &[&str] = &[
+const SERVED_TOOLS: &[&str] = &[
+    "search_catalog",
+    "lookup_catalog",
+    "get_product",
     "create_checkout",
     "get_checkout",
     "update_checkout",
@@ -206,7 +213,8 @@ async fn tools_list_matches_the_openrpc_methods_and_param_schemas() {
         .json();
     let tools = body["result"]["tools"].as_array().expect("tools[]");
     let names: BTreeSet<&str> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
-    for required in CHECKOUT_CART_ORDER_TOOLS {
+    assert_eq!(names.len(), spec["methods"].as_array().unwrap().len());
+    for required in SERVED_TOOLS {
         assert!(names.contains(required), "tools/list lists {required}");
     }
 
@@ -748,4 +756,168 @@ async fn tool_calls_are_counted_timed_and_errors_labelled_by_kind() {
     assert!(metrics.contains(
         r#"orchestrator_operation_latency_seconds_count{operation="ucp_mcp_create_cart",status="success"}"#
     ));
+}
+
+#[tokio::test]
+async fn a_default_merchant_lets_platforms_omit_merchant_id() {
+    let without_merchant = json!({
+        "currency": "USD",
+        "line_items": [{ "item": { "id": "SKU-1" }, "quantity": 1 }],
+    });
+
+    // Neither a body merchant_id nor UCP_DEFAULT_MERCHANT_ID: a clear error.
+    let refused = tool(
+        &server(),
+        "create_checkout",
+        json!({ "meta": meta(), "checkout": without_merchant }),
+    )
+    .await;
+    assert_valid("common/types/error_response.json", &refused);
+    assert_eq!(refused["messages"][0]["code"], "merchant_required");
+    assert!(refused["messages"][0]["content"]
+        .as_str()
+        .unwrap()
+        .contains("UCP_DEFAULT_MERCHANT_ID"));
+
+    let configured = server_with(|state| state.with_default_merchant_id("m-default".to_string()));
+    let checkout = tool(
+        &configured,
+        "create_checkout",
+        json!({ "meta": meta(), "checkout": without_merchant }),
+    )
+    .await;
+    assert_valid("shopping/checkout.json", &checkout);
+    let cart = tool(
+        &configured,
+        "create_cart",
+        json!({ "meta": meta(), "cart": without_merchant }),
+    )
+    .await;
+    assert_valid("shopping/cart.json", &cart);
+
+    // The REST binding shares the setting and the error.
+    let rest = server()
+        .post("/api/v1/ucp/carts")
+        .json(&without_merchant)
+        .await;
+    rest.assert_status(StatusCode::BAD_REQUEST);
+    assert_eq!(rest.json::<Value>()["code"], "MERCHANT_REQUIRED");
+    configured
+        .post("/api/v1/ucp/checkout-sessions")
+        .json(&without_merchant)
+        .await
+        .assert_status_ok();
+}
+
+fn price_currency(product: &Value) -> &Value {
+    &product["variants"][0]["price"]["currency"]
+}
+
+#[tokio::test]
+async fn search_catalog_returns_ucp_products_priced_in_the_request_or_configured_currency() {
+    let configured = server_with(|state| state.with_catalog_currency("USD".to_string()));
+    let found = tool(
+        &configured,
+        "search_catalog",
+        json!({ "meta": meta(), "catalog": { "query": "test" } }),
+    )
+    .await;
+    assert_valid(
+        "shopping/catalog_search.json#/$defs/search_response",
+        &found,
+    );
+    let product = &found["products"][0];
+    assert_eq!(product["id"], "SKU-1");
+    assert_eq!(product["title"], "Test Product");
+    assert_eq!(product["variants"][0]["price"]["amount"], 1000);
+    assert_eq!(price_currency(product), "USD");
+    assert_eq!(product["price_range"]["min"]["amount"], 1000);
+    assert!(found["ucp"]["capabilities"]["dev.ucp.shopping.catalog.search"].is_array());
+
+    // The request's context.currency wins over the configured currency.
+    let in_eur = tool(
+        &configured,
+        "search_catalog",
+        json!({ "meta": meta(), "catalog": { "query": "test", "context": { "currency": "EUR" } } }),
+    )
+    .await;
+    assert_valid(
+        "shopping/catalog_search.json#/$defs/search_response",
+        &in_eur,
+    );
+    assert_eq!(price_currency(&in_eur["products"][0]), "EUR");
+
+    // context.currency alone is enough.
+    let unconfigured = server();
+    let from_context = tool(
+        &unconfigured,
+        "search_catalog",
+        json!({ "meta": meta(), "catalog": { "context": { "currency": "GBP" } } }),
+    )
+    .await;
+    assert_eq!(price_currency(&from_context["products"][0]), "GBP");
+
+    // Neither: a UCP error response that says how to fix it.
+    let refused = tool(
+        &unconfigured,
+        "search_catalog",
+        json!({ "meta": meta(), "catalog": { "query": "test" } }),
+    )
+    .await;
+    assert_valid("common/types/error_response.json", &refused);
+    assert_eq!(refused["messages"][0]["code"], "currency_required");
+    assert!(refused["messages"][0]["content"]
+        .as_str()
+        .unwrap()
+        .contains("UCP_CATALOG_CURRENCY"));
+}
+
+#[tokio::test]
+async fn lookup_catalog_correlates_inputs_and_reports_misses() {
+    let server = server_with(|state| state.with_catalog_currency("USD".to_string()));
+    let found = tool(
+        &server,
+        "lookup_catalog",
+        json!({ "meta": meta(), "catalog": { "ids": ["SKU-1", "SKU-MISSING"] } }),
+    )
+    .await;
+    assert_valid(
+        "shopping/catalog_lookup.json#/$defs/lookup_response",
+        &found,
+    );
+    assert_eq!(found["products"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        found["products"][0]["variants"][0]["inputs"],
+        json!([{ "id": "SKU-1", "match": "exact" }])
+    );
+    let miss = &found["messages"][0];
+    assert_eq!(miss["type"], "warning");
+    assert_eq!(miss["code"], "not_found");
+    assert!(miss["content"].as_str().unwrap().contains("SKU-MISSING"));
+}
+
+#[tokio::test]
+async fn get_product_returns_one_product_or_not_found() {
+    let server = server_with(|state| state.with_catalog_currency("USD".to_string()));
+    let found = tool(
+        &server,
+        "get_product",
+        json!({ "meta": meta(), "catalog": { "id": "SKU-1" } }),
+    )
+    .await;
+    assert_valid(
+        "shopping/catalog_lookup.json#/$defs/get_product_response",
+        &found,
+    );
+    assert_eq!(found["product"]["id"], "SKU-1");
+    assert_eq!(price_currency(&found["product"]), "USD");
+
+    let missing = tool(
+        &server,
+        "get_product",
+        json!({ "meta": meta(), "catalog": { "id": "SKU-MISSING" } }),
+    )
+    .await;
+    assert_valid("common/types/error_response.json", &missing);
+    assert_eq!(missing["messages"][0]["code"], "not_found");
 }

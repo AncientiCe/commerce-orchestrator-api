@@ -914,6 +914,14 @@ pub struct ServerSection {
     /// entries. Unset publishes an empty registry.
     #[serde(default)]
     pub ucp_payment_handlers: Option<String>,
+    /// Merchant for UCP carts and checkouts whose body has no `merchant_id`.
+    /// UCP itself has no merchant field. Unset, such requests are refused.
+    #[serde(default)]
+    pub ucp_default_merchant_id: Option<String>,
+    /// ISO 4217 currency for UCP catalog prices when the request's
+    /// `context.currency` is absent. Unset, such requests get a UCP error.
+    #[serde(default)]
+    pub ucp_catalog_currency: Option<String>,
     /// HMAC key that binds MPP `Payment` challenges on checkout. Set, MPP
     /// checkouts must answer a `402` challenge; unset, they are not challenged.
     #[serde(default)]
@@ -962,6 +970,19 @@ impl ServerSection {
     }
 
     /// Parse and check the configured payment handler registry.
+    /// `UCP_CATALOG_CURRENCY`, normalised to upper case; it must be a
+    /// three-letter ISO 4217 code.
+    pub fn catalog_currency(&self) -> Result<Option<String>, String> {
+        self.ucp_catalog_currency
+            .as_deref()
+            .map(|code| {
+                crate::routes::iso_currency(code).ok_or_else(|| {
+                    format!("UCP_CATALOG_CURRENCY: {code:?} is not a three-letter ISO 4217 code")
+                })
+            })
+            .transpose()
+    }
+
     pub fn payment_handlers(&self) -> Result<serde_json::Value, String> {
         let Some(raw) = self
             .ucp_payment_handlers
@@ -1042,6 +1063,8 @@ impl Default for ServerSection {
             public_base_url: None,
             embedded_checkout_url: None,
             ucp_payment_handlers: None,
+            ucp_default_merchant_id: None,
+            ucp_catalog_currency: None,
             mpp_challenge_secret: None,
             mpp_realm: None,
             mpp_challenge_ttl_secs: None,
@@ -1119,6 +1142,14 @@ impl ServerConfig {
         if let Ok(v) = std::env::var("UCP_PAYMENT_HANDLERS") {
             let t = v.trim().to_string();
             self.server.ucp_payment_handlers = (!t.is_empty()).then_some(t);
+        }
+        if let Ok(v) = std::env::var("UCP_DEFAULT_MERCHANT_ID") {
+            let t = v.trim().to_string();
+            self.server.ucp_default_merchant_id = (!t.is_empty()).then_some(t);
+        }
+        if let Ok(v) = std::env::var("UCP_CATALOG_CURRENCY") {
+            let t = v.trim().to_string();
+            self.server.ucp_catalog_currency = (!t.is_empty()).then_some(t);
         }
         if let Ok(v) = std::env::var("MPP_CHALLENGE_SECRET") {
             let t = v.trim().to_string();
@@ -1537,6 +1568,34 @@ mod tests {
         };
         let err = server.mpp_settings().unwrap_err();
         assert!(err.contains("MPP_CHALLENGE_TTL_SECS"), "got: {err}");
+    }
+
+    #[test]
+    fn catalog_currency_is_an_upper_case_iso_code_or_unset() {
+        assert_eq!(ServerSection::default().catalog_currency().unwrap(), None);
+        let server = ServerSection {
+            ucp_catalog_currency: Some("eur".to_string()),
+            ..Default::default()
+        };
+        assert_eq!(server.catalog_currency().unwrap().as_deref(), Some("EUR"));
+        let bad = ServerSection {
+            ucp_catalog_currency: Some("EURO".to_string()),
+            ..Default::default()
+        };
+        let err = bad.catalog_currency().unwrap_err();
+        assert!(err.contains("UCP_CATALOG_CURRENCY"), "got: {err}");
+    }
+
+    #[test]
+    fn ucp_defaults_load_from_the_config_file() {
+        let server: ServerSection = serde_norway::from_str(
+            "ucp_default_merchant_id: m-default
+ucp_catalog_currency: USD
+",
+        )
+        .unwrap();
+        assert_eq!(server.ucp_default_merchant_id.as_deref(), Some("m-default"));
+        assert_eq!(server.ucp_catalog_currency.as_deref(), Some("USD"));
     }
 
     fn server_with_handlers(json: &str) -> ServerSection {

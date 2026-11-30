@@ -32,6 +32,13 @@ pub struct AppState {
     /// MPP `Payment` challenges on checkout. `None` means MPP checkouts are not
     /// challenged and their `token_or_reference` goes to the provider as sent.
     pub mpp: Option<crate::mpp::MppSettings>,
+    /// Merchant for UCP carts and checkouts whose body names none
+    /// (`UCP_DEFAULT_MERCHANT_ID`). UCP has no merchant field; a body
+    /// `merchant_id` still wins.
+    pub default_merchant_id: Option<String>,
+    /// Currency UCP catalog prices are given in when the request's
+    /// `context.currency` is absent (`UCP_CATALOG_CURRENCY`).
+    pub catalog_currency: Option<String>,
 }
 
 impl AppState {
@@ -53,7 +60,21 @@ impl AppState {
             embedded_checkout_url: None,
             payment_handlers: serde_json::Map::new(),
             mpp: None,
+            default_merchant_id: None,
+            catalog_currency: None,
         }
+    }
+
+    /// Merchant used for UCP carts and checkouts that name none.
+    pub fn with_default_merchant_id(mut self, merchant_id: String) -> Self {
+        self.default_merchant_id = Some(merchant_id);
+        self
+    }
+
+    /// Currency for UCP catalog prices when the request carries none.
+    pub fn with_catalog_currency(mut self, currency: String) -> Self {
+        self.catalog_currency = Some(currency);
+        self
     }
 
     /// Attach UCP signing material so responses are signed with the active key.
