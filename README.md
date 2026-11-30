@@ -74,31 +74,40 @@ cargo run -p happy_path
 # INFO happy_path: Checkout completed cart_id=… transaction_id=txn_… status=Completed
 ```
 
-**2. Run the server locally.** It starts in development mode with mock providers on `0.0.0.0:8080`:
+**2. Run the server locally.** It starts in development mode on `0.0.0.0:8080`, with mock providers and a demo catalog (`demo-tee`, `demo-mug`, `demo-cap`):
 
 ```bash
 cargo run -p orchestrator-http --bin orchestrator-server
 ```
 
-**3. Call it the way an agent would:**
+**3. Shop the way an agent would.** Discover the merchant, find a product, then go from cart to order:
 
 ```bash
-# What this merchant supports: UCP profile, signing keys, payment handlers
+API=localhost:8080/api/v1; JSON='content-type: application/json'
+
+# What this merchant supports: UCP profile, signing keys, payment handlers (A2A: /.well-known/agent-card.json)
 curl -s localhost:8080/.well-known/ucp
 
-# A2A Agent Card
-curl -s localhost:8080/.well-known/agent-card.json
+# Find a product
+curl -s -X POST $API/ucp/catalog/search -H "$JSON" -d '{"query":"tee"}'
 
-# Create a cart
-curl -s -X POST localhost:8080/api/v1/cart/commands \
-  -H 'content-type: application/json' \
+# Create a cart, then add two T-shirts (use the cart_id from the first response)
+curl -s -X POST $API/cart/commands -H "$JSON" \
   -d '{"command":{"kind":"create_cart","merchant_id":"demo","currency":"USD"},"cart_id":null}'
+curl -s -X POST $API/cart/commands -H "$JSON" \
+  -d '{"command":{"kind":"add_item","item_id":"demo-tee","quantity":2},"cart_id":"<cart_id>"}'
+# -> subtotal_minor 5000, tax_minor 500, total_minor 5500, version 2
 
-# The full REST contract as OpenAPI 3.1
-curl -s localhost:8080/api/v1/openapi.json
+# Lock the cart for checkout, then pay the exact total
+curl -s -X POST $API/cart/commands -H "$JSON" \
+  -d '{"command":{"kind":"start_checkout","cart_id":"<cart_id>","cart_version":2},"cart_id":"<cart_id>"}'
+curl -s -X POST $API/checkout/execute -H "$JSON" \
+  -d '{"tenant_id":"dev","merchant_id":"demo","cart_id":"<cart_id>","cart_version":3,"currency":"USD",
+       "payment_intent":{"amount_minor":5500,"token_or_reference":"tok_demo"},"idempotency_key":"demo-1"}'
+# -> "status":"completed", "payment_state":"captured", plus an order_id and a receipt
 ```
 
-The local mock catalog starts empty, so for a cart with items, connect a catalog (next section) or run step 1. Request shapes for every endpoint are in the [consumption guide](docs/consumption-guide.md).
+Pay a different amount and checkout is refused with `AMOUNT_MISMATCH`. Send the same `idempotency_key` again and you get the original result back instead of a second charge. The full REST contract is served as OpenAPI 3.1 at `/api/v1/openapi.json`, and request shapes for every endpoint are in the [consumption guide](docs/consumption-guide.md).
 
 ## Connect your backends
 

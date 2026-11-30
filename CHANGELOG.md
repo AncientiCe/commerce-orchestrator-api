@@ -7,11 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Demo catalog in development mode**: a local `orchestrator-server` started without `ENV=production` now serves three priced demo items (`demo-tee`, `demo-mug`, `demo-cap`), so the README quick start runs from catalog search to a completed order with plain `curl`. Previously the development catalog was empty and nothing could be added to a cart. A test runs the real binary through that flow, including the idempotent replay.
+
 ### Fixed
 
 - **The server starts without a config file**: with no `config.yaml` and no `BIND_ADDR`, `orchestrator-server` failed at startup with `AddrParseError` instead of listening on the documented `0.0.0.0:8080`. Docker and the Kubernetes manifests set `BIND_ADDR`, so only local runs were affected.
 - **`cargo run -p happy_path` completes again**: the example created its cart under one tenant and checked out under another, which tenant isolation rejects with `CartTenantMismatch`. A test now runs the example on every `cargo test`.
 - **Quick-start commands**: the README and plug-and-deploy guide used `cargo run -p orchestrator-server`, which names a binary rather than a package. The command is `cargo run -p orchestrator-http --bin orchestrator-server`.
+- **Local smoke test docs**: `plug-and-deploy.md` now says that development mode uses mock providers and ignores the `*_BASE_URL` settings; testing against your own providers needs `ENV=production`.
 - **License detection**: `LICENSE-APACHE` now holds the full Apache License 2.0 text instead of the short notice, so GitHub and license scanners recognise the dual license.
 
 ### Security

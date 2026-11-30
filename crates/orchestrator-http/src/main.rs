@@ -178,7 +178,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
             Some(prod.signing),
         )
     } else {
-        let catalog = Arc::new(MockCatalogProvider::default());
+        let catalog = Arc::new(MockCatalogProvider::with_demo_items());
+        tracing::info!(
+            "development mode: mock providers with demo catalog items demo-tee, demo-mug, demo-cap"
+        );
         let pricing = Arc::new(MockPricingProvider);
         let tax = Arc::new(MockTaxProvider);
         let geo = Arc::new(MockGeoProvider);

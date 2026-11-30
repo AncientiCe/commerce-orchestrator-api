@@ -14,6 +14,24 @@ impl MockCatalogProvider {
         Self::default()
     }
 
+    /// A small priced catalog for development mode, so a fresh local server can
+    /// run a full cart-to-checkout flow without a real catalog behind it.
+    pub fn with_demo_items() -> Self {
+        let catalog = Self::new();
+        for (id, title, price_minor) in [
+            ("demo-tee", "Demo T-shirt", 2500),
+            ("demo-mug", "Demo mug", 1200),
+            ("demo-cap", "Demo cap", 1800),
+        ] {
+            catalog.add_item(CatalogItem {
+                id: id.to_string(),
+                title: title.to_string(),
+                price_minor,
+            });
+        }
+        catalog
+    }
+
     pub fn add_item(&self, item: CatalogItem) {
         let id = item.id.clone();
         self.items.lock().unwrap().insert(id, item);

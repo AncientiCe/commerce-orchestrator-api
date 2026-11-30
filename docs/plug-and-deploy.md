@@ -154,6 +154,8 @@ UCP_SIGNING_KEY=$(openssl rand -base64 32)
 
 ## 3. Local Smoke Test (no deployment)
 
+Without `ENV=production` the orchestrator runs in development mode: it uses built-in mock providers with a demo catalog (`demo-tee`, `demo-mug`, `demo-cap`), accepts unauthenticated calls as tenant `dev`, and ignores the `*_BASE_URL` settings. That is enough to try the API (see the README quick start). To smoke-test against **your** providers, run with `ENV=production` and the full production configuration from step 2.
+
 1. **Start your six downstream services** (or stubs) so they listen on the URLs you set in step 2.
 2. **Start local Postgres (or point to an existing instance):**
    ```bash
