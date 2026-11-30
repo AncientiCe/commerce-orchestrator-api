@@ -4,7 +4,7 @@ Integrate with the Commerce Orchestrator by calling its **deployed HTTP service*
 
 ## Integration surface
 
-Deploy the orchestrator as an HTTP service (`orchestrator-server`). Your app (Agent, backend, or other clients) calls REST endpoints under `/api/v1`. The service runs the orchestration logic and routes to your catalog, pricing, tax, geo, payment, and receipt APIs via its own configuration (see [Config reference](consumption-guide.md#config-reference-server-side) and [deploy/README.md](../deploy/README.md)).
+Deploy the orchestrator as an HTTP service (`orchestrator-server`). Your app (Agent, backend, or other clients) calls REST endpoints under `/api/v1`. The service runs the orchestration logic and routes to your catalog, pricing, tax, geo, payment, and receipt APIs via its own configuration (see [Config reference](consumption-guide.md#config-reference-server-side) and [deploy/README.md](https://github.com/AncientiCe/commerce-orchestrator-api/blob/main/deploy/README.md)).
 
 ### Endpoints
 
@@ -37,4 +37,4 @@ In production the service requires a Bearer token; send `Authorization: Bearer <
 | Configure the orchestrator service to point at your catalog (and other backends) via its env/config | Implement provider code in your app; the service owns adapters |
 | Send Bearer token when the service is in production mode | Call without auth in production |
 
-For request/response shapes, error handling, and deployment, see [Consumption guide (REST API)](consumption-guide.md) and [deploy/README.md](../deploy/README.md).
+For request/response shapes, error handling, and deployment, see [Consumption guide (REST API)](consumption-guide.md) and [deploy/README.md](https://github.com/AncientiCe/commerce-orchestrator-api/blob/main/deploy/README.md).

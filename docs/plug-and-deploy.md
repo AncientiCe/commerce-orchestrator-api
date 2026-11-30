@@ -102,7 +102,7 @@ For exact request shapes, see the integration adapter types in the repo (`integr
 
 ## 2. Environment Variables
 
-Configure the server with these (see also [Consumption guide – Config reference](consumption-guide.md#config-reference-server-side) and [deploy/README.md](../deploy/README.md)).
+Configure the server with these (see also [Consumption guide – Config reference](consumption-guide.md#config-reference-server-side) and [deploy/README.md](https://github.com/AncientiCe/commerce-orchestrator-api/blob/main/deploy/README.md)).
 
 | Variable | Required (production) | Description | Example |
 |----------|------------------------|-------------|---------|
@@ -201,7 +201,7 @@ Without `ENV=production` the orchestrator runs in development mode: it uses buil
      -H "Authorization: Bearer dev-token-change-in-prod" \
      -d '{"tenant_id":"t1","merchant_id":"m1","transaction_id":"<tx_id>","amount_minor":1000,"idempotency_key":"cap-1"}'
    ```
-7. **Ops:** Hit `POST /api/v1/ops/outbox/process`, `GET /api/v1/ops/dead-letter`, `POST /api/v1/ops/reconciliation` as needed (see [runbooks](runbooks/)).
+7. **Ops:** Hit `POST /api/v1/ops/outbox/process`, `GET /api/v1/ops/dead-letter`, `POST /api/v1/ops/reconciliation` as needed (see [runbooks](runbooks/README.md)).
 
 ## 4. Staging Deployment (Kubernetes)
 
@@ -229,7 +229,7 @@ Without `ENV=production` the orchestrator runs in development mode: it uses buil
    ```
 6. **Ensure database reachability** from the orchestrator pod (network policy, DNS, credentials, and TLS as required by your platform). The shipped NetworkPolicy allows egress to TCP 5432.
 7. **Scale safely**: the manifests ship two replicas. All durable state is in PostgreSQL, outbox dequeue uses `FOR UPDATE SKIP LOCKED`, and idempotency keys are stored centrally, so replicas neither double-deliver nor double-charge. Tune the connection pool and database capacity as you scale.
-8. **Wire up monitoring**: apply `servicemonitor.yaml` (Prometheus Operator) and import [`deploy/grafana/orchestrator-dashboard.json`](../deploy/grafana/orchestrator-dashboard.json). See [deployment](../deploy/README.md#observability).
+8. **Wire up monitoring**: apply `servicemonitor.yaml` (Prometheus Operator) and import [`deploy/grafana/orchestrator-dashboard.json`](https://github.com/AncientiCe/commerce-orchestrator-api/blob/main/deploy/grafana/orchestrator-dashboard.json). See [deployment](https://github.com/AncientiCe/commerce-orchestrator-api/blob/main/deploy/README.md#observability).
 
 ## 5. Post-Deploy Validation Checklist
 
@@ -248,12 +248,12 @@ Run these after deployment to confirm the system is ready for traffic:
 - [ ] **Metrics:** `GET /metrics` returns Prometheus text and the Grafana dashboard populates.
 - [ ] **Discovery honesty:** `GET /.well-known/ucp` advertises a signing key you control, and lists `dev.ucp.common.identity_linking` only if you configured `IDENTITY_LINK_BASE_URL`.
 
-If any step fails, check server logs, downstream connectivity, and [runbooks](runbooks/) (e.g. [dead-letter handling](runbooks/dead-letter-handling.md), [reconciliation](runbooks/reconciliation.md)).
+If any step fails, check server logs, downstream connectivity, and [runbooks](runbooks/README.md) (e.g. [dead-letter handling](runbooks/dead-letter-handling.md), [reconciliation](runbooks/reconciliation.md)).
 
 ## Next Steps
 
 - [Consumer integration](consumer-integration.md) — REST API usage and auth.
 - [Consumption guide](consumption-guide.md) — Full request/response shapes and config.
 - [Provider OpenAPI spec](providers/openapi.yaml) — The downstream APIs above, as OpenAPI 3.1.
-- [Deployment](../deploy/README.md) — Kubernetes details, secrets, HPA, rollback.
-- [Runbooks](runbooks/) — Outbox, dead-letter, reconciliation.
+- [Deployment](https://github.com/AncientiCe/commerce-orchestrator-api/blob/main/deploy/README.md) — Kubernetes details, secrets, HPA, rollback.
+- [Runbooks](runbooks/README.md) — Outbox, dead-letter, reconciliation.

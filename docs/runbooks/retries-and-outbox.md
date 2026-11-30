@@ -81,7 +81,7 @@ Suggested alerts:
   has been failing long enough to give up on.
 
 Both are charted on the starter Grafana board at
-[`deploy/grafana/orchestrator-dashboard.json`](../../deploy/grafana/orchestrator-dashboard.json),
+[`deploy/grafana/orchestrator-dashboard.json`](https://github.com/AncientiCe/commerce-orchestrator-api/blob/main/deploy/grafana/orchestrator-dashboard.json),
 scraped via `deploy/kubernetes/servicemonitor.yaml`.
 
 Counter families are registered without a `_total` suffix and the Prometheus

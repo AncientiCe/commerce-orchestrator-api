@@ -264,7 +264,7 @@ sequenceDiagram
   Orchestrator-->>Agent: 402 WWW-Authenticate: Payment (bound to body, amount, expiry)
   Agent->>Agent: pay with the method, build credential
   Agent->>Orchestrator: same body + Payment-Authorization: Payment …
-  Orchestrator->>Orchestrator: verify binding, expiry, digest; claim id once
+  Orchestrator->>Orchestrator: verify binding, expiry and digest, then claim the id once
   Orchestrator->>PSP: authorize (credential as token_or_reference)
   alt proof accepted
     Orchestrator-->>Agent: 200 + Payment-Receipt
@@ -436,7 +436,7 @@ ACP-specific: every mutating ACP POST route (`checkout_sessions` create/complete
 
 ## Config reference (server-side)
 
-The orchestrator is a middleware API layer. Operators configure where each downstream service lives. In production the server requires all of the following (see [deploy/README.md](../deploy/README.md)):
+The orchestrator is a middleware API layer. Operators configure where each downstream service lives. In production the server requires all of the following (see [deploy/README.md](https://github.com/AncientiCe/commerce-orchestrator-api/blob/main/deploy/README.md)):
 
 | Variable | Description |
 |----------|-------------|
@@ -460,7 +460,7 @@ AP2 note: this release aligns with AP2 **0.2** (closed mandates plus optional op
 
 ## Next steps
 
-- Deploy the orchestrator using [deploy/README.md](../deploy/README.md) and configure all six component base URLs so the service can call your catalog, pricing, tax, geo, payment, and receipt APIs.
+- Deploy the orchestrator using [deploy/README.md](https://github.com/AncientiCe/commerce-orchestrator-api/blob/main/deploy/README.md) and configure all six component base URLs so the service can call your catalog, pricing, tax, geo, payment, and receipt APIs.
 - In production, set `ENV=production`, `PUBLIC_BASE_URL`, `DATABASE_URL`, and auth variables for your selected `AUTH_MODE` (`AUTH_BEARER_TOKEN` or `AUTH_JWT_HS256_SECRET`).
 
 
