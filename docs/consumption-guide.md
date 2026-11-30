@@ -368,7 +368,7 @@ cart keeps `geo_ok: false`.
 
 ### A2A 1.0: Agent Card and SendMessage
 
-`GET /.well-known/agent-card.json` (public, cacheable) is the A2A 1.0 Agent Card. It lists one interface — `{base}/api/v1/a2a`, `protocolBinding: HTTP+JSON`, `protocolVersion: 1.0` — and the skills this deployment can run: `cart`, `checkout`, `order-lookup`, and `identity-linking` when an identity provider is configured. When the deployment requires bearer auth, the card says so in `securitySchemes`/`securityRequirements`. `/.well-known/ucp` links it as `orchestrator.a2a_agent_card`.
+`GET /.well-known/agent-card.json` (public, cacheable) is the A2A 1.0 Agent Card. It lists three interfaces — `{base}/api/v1/a2a` (`HTTP+JSON`, `1.0`) and `{base}/api/v1/a2a/jsonrpc` (`JSONRPC`, `1.0` and `0.3`) — `capabilities.streaming: true`, the UCP extension (see [UCP's A2A binding](#ucps-a2a-binding-checkout)), and the skills this deployment can run: `cart`, `checkout`, `order-lookup`, `ucp-checkout`, and `identity-linking` when an identity provider is configured. When the deployment requires bearer auth, the card says so in `securitySchemes`/`securityRequirements`. `/.well-known/ucp` links it as `orchestrator.a2a_agent_card`.
 
 `POST /api/v1/a2a/message:send` carries one of the existing capability envelopes in a DataPart and answers synchronously with an agent Message whose DataPart holds the result (the same body the matching `/a2a/*` route returns). Which skill runs is read from the envelope: an identity capability links identity, `payload.order_id` looks up an order, `payload.command` runs a cart command, anything else is a checkout. Pass `contextId` to thread several messages; a new one is assigned otherwise.
 
@@ -401,11 +401,84 @@ Errors use A2A's `google.rpc.Status` shape, `{"error": {"code", "status", "messa
 |------|----------|------|
 | 400 | `VERSION_NOT_SUPPORTED` | `A2A-Version` is missing (A2A reads that as `0.3`) or not `1.0` |
 | 400 | `INVALID_PARAMS` | Not JSON, no `messageId`, role not `ROLE_USER`, or no DataPart |
-| 400 | `UNSUPPORTED_OPERATION` | Any operation other than `message:send`, including `message:stream` |
-| 404 | `TASK_NOT_FOUND` | Task operations, or a message that names a `taskId` |
+| 400 | `UNSUPPORTED_OPERATION` | An operation other than `message:send` / `message:stream`, or `GET /extendedAgentCard` |
+| 400 | `PUSH_NOTIFICATION_NOT_SUPPORTED` | Any `/tasks/{id}/pushNotificationConfigs` operation |
+| 404 | `TASK_NOT_FOUND` | `GetTask`, `CancelTask`, `SubscribeToTask`, or a message that names a `taskId` |
 | 4xx/5xx | orchestrator code (e.g. `NOT_FOUND`, `AMOUNT_MISMATCH`), domain `commerce-orchestrator` | The operation itself failed; the HTTP status matches the REST route |
 
-Streaming, push notifications, the extended card and Agent Card signatures are not offered; the card says so.
+`GET /api/v1/a2a/tasks` (`ListTasks`) is always empty: the agent never creates tasks. Push notifications, the extended card, the gRPC binding and Agent Card signatures are not offered; the card says so.
+
+#### Streaming (SendStreamingMessage)
+
+`POST /api/v1/a2a/message:stream` takes the same request as `message:send` and answers `text/event-stream`. Because the agent replies with a Message, the stream holds exactly one event and then closes, as A2A 1.0 §3.1.2 requires:
+
+```text
+HTTP/1.1 200 OK
+Content-Type: text/event-stream
+
+data: {"message":{"messageId":"…","contextId":"ctx-7","role":"ROLE_AGENT","parts":[{"data":{…},"mediaType":"application/json"}]}}
+
+```
+
+Errors (wrong version, bad message, a failed operation) are found before the stream opens and come back as the ordinary `application/a2a+json` error above, never as an event. Each stream is counted in the `orchestrator_open_streams{stream="a2a_message_stream"}` gauge while it is open.
+
+#### JSON-RPC binding
+
+`POST /api/v1/a2a/jsonrpc` takes one JSON-RPC 2.0 request per POST:
+
+- With `A2A-Version: 1.0`: `SendMessage` (result `{"message": …}`), `SendStreamingMessage` (one SSE event whose `data` is a full JSON-RPC response), `GetTask` / `CancelTask` / `SubscribeToTask` (`-32001`), `ListTasks` (empty), the push config methods (`-32003`) and `GetExtendedAgentCard` (`-32004`).
+- With no `A2A-Version` (A2A 0.3): `message/send` and `message/stream` with 0.3 messages (`"kind": "message"`, `"role": "user"`, parts `{"kind": "data", "data": …}`), and `tasks/get` / `tasks/cancel` (`-32001`).
+
+A 1.0 method without `A2A-Version: 1.0` is `-32009`; an unknown method `-32601`; a bad message `-32602`. Refusals (401, 403, 409) keep their HTTP status; other errors come back in a `200`, with `error.data.reason` and `error.data.domain` as in the HTTP+JSON `ErrorInfo`.
+
+### UCP's A2A binding (checkout)
+
+UCP platforms that speak A2A drive checkout with UCP's own message shapes (`specification/shopping/checkout/a2a`). `/.well-known/ucp` lists the binding as `{"transport": "a2a", "endpoint": "{base}/.well-known/agent-card.json"}` under `dev.ucp.shopping`, and the Agent Card advertises the extension `https://ucp.dev/2026-08-25/specification/reference` with `params.capabilities["dev.ucp.shopping.checkout"]`.
+
+Send every request with `UCP-Agent: profile="https://…"` (required) and `X-A2A-Extensions` (or `A2A-Extensions`) naming the extension URI, which is echoed back. A message is UCP when a DataPart has an `action` or `a2a.ucp.*` keys; anything else is the orchestrator's own envelope as above. The binding is written against JSON-RPC `message/send`, which the JSON-RPC endpoint serves when no `A2A-Version` is sent; the same DataParts also work over HTTP+JSON and JSON-RPC `SendMessage` with `A2A-Version: 1.0`.
+
+| `action` | DataPart fields | Does |
+|----------|-----------------|------|
+| `add_to_checkout` | `product_id`, `quantity` (default 1), optional `currency`, `merchant_id` | Adds the product to the context's checkout, or starts one |
+| `create_checkout` | `a2a.ucp.checkout`: `{currency, line_items[], merchant_id?}` | New checkout |
+| `get_checkout` | — | Reads the context's checkout |
+| `update_checkout` | `a2a.ucp.checkout` | Replaces the line items |
+| `cancel_checkout` | — | Cancels; cancelling again returns the cancelled checkout |
+| `complete_checkout` | `a2a.ucp.checkout.payment` (an instrument, or `{instruments: [...]}`), optional `a2a.ucp.checkout.signals`, optional `a2a.ucp.checkout`: `{buyer}` | Pays and places the order; the checkout comes back `completed` with `order {id, permalink_url}` |
+
+The reply's DataPart holds the checkout under `a2a.ucp.checkout`, and its `contextId` is the checkout id: send it back for the next turn. A checkout made over REST or MCP is driven over A2A by sending its id as the `contextId` (or as `id` in the DataPart), and an A2A checkout reads back over the others. `add_to_checkout` carries no merchant or currency, so configure `UCP_DEFAULT_MERCHANT_ID` and `UCP_CATALOG_CURRENCY` (or send `merchant_id` / `currency`).
+
+```mermaid
+sequenceDiagram
+    participant P as UCP platform
+    participant O as Orchestrator
+    P->>O: GET /.well-known/ucp
+    O-->>P: dev.ucp.shopping a2a → agent card URL
+    P->>O: message/send {action: add_to_checkout, product_id, quantity} (UCP-Agent, X-A2A-Extensions)
+    O->>O: run_ucp_create_checkout (same code as REST and MCP)
+    O-->>P: message {contextId: checkout id, data: {a2a.ucp.checkout}}
+    P->>O: message/send contextId, {action: complete_checkout} + {a2a.ucp.checkout.payment}
+    O->>O: run_ucp_complete_checkout
+    O-->>P: a2a.ucp.checkout {status: completed, order {id, permalink_url}}
+```
+
+```json
+{"jsonrpc": "2.0", "id": 3, "method": "message/send", "params": {"message": {
+  "role": "user", "kind": "message", "messageId": "e94a8c10-69f4-4c4c-b988-21a298302da6",
+  "contextId": "<checkout id>",
+  "parts": [
+    {"kind": "data", "data": {"action": "complete_checkout"}},
+    {"kind": "data", "data": {
+      "a2a.ucp.checkout.payment": {"id": "instr_1", "handler_id": "card", "type": "card",
+        "credential": {"type": "token", "token": "tok_visa"}},
+      "a2a.ucp.checkout.signals": {"dev.ucp.buyer_ip": "203.0.113.42"}}}]}}}
+```
+
+- **Idempotency**: `messageId` is the idempotency key. A retried message is answered with the first reply and not applied again; reusing a `messageId` for a different message is `-32000` / HTTP `409` (`IDEMPOTENCY_CONFLICT`). Each replica remembers its last 10,000 messages; completion is also guarded by the checkout runner's durable key.
+- **Business errors** (unknown checkout, validation, payment failure) are a normal reply whose `a2a.ucp.checkout` is a UCP error response: `{"ucp": {"status": "error"}, "messages": [{"type": "error", "code": "not_found", …}]}`.
+- **Protocol errors**: missing or invalid `UCP-Agent` profile `-32001` (`data.code: invalid_profile_url`); another tenant's checkout `-32000` with HTTP `403` (`data.reason: TENANT_MISMATCH`); an unknown action or an AP2 mandate (`ap2.checkout_mandate`, not supported here) `-32602`.
+- Cart, catalog and order have no UCP A2A binding; use the REST or MCP bindings.
+- Metrics: `orchestrator_operation_calls_total` / `orchestrator_operation_latency_seconds` with `operation="a2a_ucp_<action>"`.
 
 ### Identity linking (POST /api/v1/a2a/identity/link)
 

@@ -20,6 +20,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`UCP_DEFAULT_MERCHANT_ID`**: UCP carts and checkouts (REST and MCP) no longer need the non-UCP `merchant_id` field when this is set; a body `merchant_id` still wins. Without either, the error is now `400 MERCHANT_REQUIRED` (was `BAD_REQUEST`).
 - **`UCP_CATALOG_CURRENCY`**: currency for UCP catalog prices when the request has no `context.currency`.
 
+- **UCP A2A binding**: UCP platforms that speak A2A can run checkout through the A2A endpoints with UCP's `shopping/checkout/a2a` shapes: `add_to_checkout` and `complete_checkout` as the binding defines them, plus `create_checkout`, `get_checkout`, `update_checkout` and `cancel_checkout`, with the checkout returned under `a2a.ucp.checkout`. The `contextId` is the checkout id, so a checkout is the same resource over REST, MCP and A2A. A retried `messageId` replays the first reply. `/.well-known/ucp` lists the `a2a` transport under `dev.ucp.shopping`, and the Agent Card carries the UCP extension and a `ucp-checkout` skill. Replies validate against UCP's official `transports/a2a_message.json` and `shopping/checkout.json`.
+- **A2A streaming**: `POST /api/v1/a2a/message:stream` answers with Server-Sent Events, and the Agent Card now says `capabilities.streaming: true`. Since the agent replies with a Message, the stream holds that one Message and closes, as A2A 1.0 requires. Open streams are tracked by the new `orchestrator_open_streams` gauge.
+- **A2A JSON-RPC binding** at `POST /api/v1/a2a/jsonrpc`: the A2A 1.0 methods (`SendMessage`, `SendStreamingMessage`, task and push-config methods) with `A2A-Version: 1.0`, and the A2A 0.3 `message/send` / `message/stream` shapes for clients that send no version. The Agent Card lists both interfaces.
+- **A2A task, push notification and extended card operations answer as the spec requires**: `ListTasks` is empty, `SubscribeToTask` (GET or POST) is `TASK_NOT_FOUND`, push notification configs are `PUSH_NOTIFICATION_NOT_SUPPORTED`, and `/extendedAgentCard` is `UNSUPPORTED_OPERATION`.
+
+### Changed
+
+- **A2A errors with no orchestrator status use the gRPC status A2A assigns**: `UNSUPPORTED_OPERATION` and `VERSION_NOT_SUPPORTED` now carry `status: FAILED_PRECONDITION` (was `INVALID_ARGUMENT`); the HTTP status is unchanged. `a2a_send_message` metrics label failures by error kind instead of `error`.
+
 ### Fixed
 
 - **Cross-tenant cart access returns `TENANT_MISMATCH`**: the facade's tenant check answered `403 AUTHZ_ERROR`, while the docs promise `403 TENANT_MISMATCH` on every surface.
