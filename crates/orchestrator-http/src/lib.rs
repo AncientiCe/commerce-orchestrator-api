@@ -8,6 +8,7 @@ pub mod error;
 pub mod mpp;
 pub mod observability;
 pub mod openapi;
+pub mod outbound;
 pub mod routes;
 pub mod signing;
 pub mod state;
