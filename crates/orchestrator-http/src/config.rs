@@ -893,7 +893,7 @@ impl OutboxSection {
     }
 }
 
-#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct ServerSection {
     /// Optional HTTPS key directories; nonempty enables Web Bot Auth on /api/v1/.
     #[serde(default)]
@@ -1029,6 +1029,24 @@ fn is_dated_version(version: &str) -> bool {
             4 | 7 => *b == b'-',
             _ => b.is_ascii_digit(),
         })
+}
+
+/// Matches what an empty config file deserializes to, so running without
+/// `config.yaml` listens on the documented default instead of failing to parse "".
+impl Default for ServerSection {
+    fn default() -> Self {
+        Self {
+            web_bot_auth_directory_urls: Vec::new(),
+            bind_addr: default_bind_addr(),
+            log_level: default_log_level(),
+            public_base_url: None,
+            embedded_checkout_url: None,
+            ucp_payment_handlers: None,
+            mpp_challenge_secret: None,
+            mpp_realm: None,
+            mpp_challenge_ttl_secs: None,
+        }
+    }
 }
 
 fn default_bind_addr() -> String {
@@ -1291,6 +1309,17 @@ pub fn default_config_path() -> Option<std::path::PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_config_without_a_file_listens_on_the_documented_default() {
+        let server = ServerSection::default();
+        let addr: std::net::SocketAddr = server
+            .bind_addr
+            .parse()
+            .expect("the default bind address parses");
+        assert_eq!(addr.to_string(), "0.0.0.0:8080");
+        assert_eq!(server.log_level, "info");
+    }
 
     fn production_ready_config() -> ServerConfig {
         let mut config = ServerConfig::default();
