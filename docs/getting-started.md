@@ -36,7 +36,7 @@ INFO happy_path: Checkout completed cart_id=… transaction_id=txn_… status=Co
 cargo run -p orchestrator-http --bin orchestrator-server
 ```
 
-With no configuration file and no `ENV=production`, the server starts in development mode on `0.0.0.0:8080`, with mock providers and in-memory storage. Leave it running and open a second terminal.
+With no configuration file and no `ENV=production`, the server starts in development mode on `0.0.0.0:8080`, with mock providers, in-memory storage and a demo catalog of three items: `demo-tee` (25.00), `demo-mug` (12.00) and `demo-cap` (18.00). Leave it running and open a second terminal.
 
 Check that it is up:
 
@@ -44,43 +44,73 @@ Check that it is up:
 curl -s localhost:8080/health/live
 ```
 
-## 4. Call it the way an agent would
+If that prints nothing, another program may be listening on port 8080 too. Use `127.0.0.1:8080` in place of `localhost:8080` in the commands below.
 
-**Discover the merchant.** An agent's first request is the UCP business profile. It lists the supported UCP versions, the services and their endpoints, the signing keys and the payment handlers:
+## 4. Shop the way an agent would
+
+The commands below go from discovery to a paid order. Set two shell variables first to keep them short:
+
+```bash
+API=localhost:8080/api/v1; JSON='content-type: application/json'
+```
+
+**Discover the merchant.** An agent's first request is the UCP business profile. It lists the supported UCP versions, the services and their endpoints, the signing keys and the payment handlers. A2A agents read `/.well-known/agent-card.json` instead.
 
 ```bash
 curl -s localhost:8080/.well-known/ucp
 ```
 
-A2A agents read the Agent Card instead:
+**Find a product.**
 
 ```bash
-curl -s localhost:8080/.well-known/agent-card.json
+curl -s -X POST $API/ucp/catalog/search -H "$JSON" -d '{"query":"tee"}'
 ```
 
-**Create a cart.** Cart operations go through one command endpoint:
+The response lists `demo-tee` with `"price_minor":2500`. Money is always an integer in minor units, so 2500 is 25.00 USD.
+
+**Create a cart.** Cart operations all go through one command endpoint:
 
 ```bash
-curl -s -X POST localhost:8080/api/v1/cart/commands \
-  -H 'content-type: application/json' \
+curl -s -X POST $API/cart/commands -H "$JSON" \
   -d '{"command":{"kind":"create_cart","merchant_id":"demo","currency":"USD"},"cart_id":null}'
 ```
 
-The response is the cart projection:
+The response is the cart, at `"version":1`. Copy its `cart_id` and use it in place of `<cart_id>` from here on.
 
-```json
-{"cart_id":"604f9eb5-…","version":1,"currency":"USD","lines":[],"subtotal_minor":0,"tax_minor":0,"total_minor":0,"geo_ok":true,"status":"draft"}
-```
-
-Read it back with `get_cart`, using the `cart_id` you got:
+**Add two T-shirts.**
 
 ```bash
-curl -s -X POST localhost:8080/api/v1/cart/commands \
-  -H 'content-type: application/json' \
-  -d '{"command":{"kind":"get_cart","cart_id":"<cart_id>"},"cart_id":"<cart_id>"}'
+curl -s -X POST $API/cart/commands -H "$JSON" \
+  -d '{"command":{"kind":"add_item","item_id":"demo-tee","quantity":2},"cart_id":"<cart_id>"}'
 ```
 
-The local mock catalog starts empty, so the server has no items to add. To see a cart with items go all the way through checkout, use step 2, or connect your own catalog as described in [plug and deploy](plug-and-deploy.md).
+Adding the item priced the line, computed tax and checked geography against the mock providers. The cart is now at `"version":2` with `"subtotal_minor":5000`, `"tax_minor":500` and `"total_minor":5500`.
+
+**Start checkout.** This locks the cart at the version you saw, so it cannot change under you:
+
+```bash
+curl -s -X POST $API/cart/commands -H "$JSON" \
+  -d '{"command":{"kind":"start_checkout","cart_id":"<cart_id>","cart_version":2},"cart_id":"<cart_id>"}'
+```
+
+The cart moves to `"status":"checkout_ready"` at `"version":3`.
+
+**Pay.** The payment intent states the amount the agent expects to pay, and it must equal the cart total:
+
+```bash
+curl -s -X POST $API/checkout/execute -H "$JSON" \
+  -d '{"tenant_id":"dev","merchant_id":"demo","cart_id":"<cart_id>","cart_version":3,"currency":"USD",
+       "payment_intent":{"amount_minor":5500,"token_or_reference":"tok_demo"},"idempotency_key":"demo-1"}'
+```
+
+The response is the transaction: `"status":"completed"`, `"payment_state":"captured"`, a receipt and an `order_id`.
+
+Two things to try, both described in the [architecture](architecture.md#checkout) page:
+
+- **Pay the wrong amount.** Send `"amount_minor":5400` with a new `idempotency_key` and checkout is refused with `"code":"AMOUNT_MISMATCH"` before any payment call.
+- **Send the same request again.** The same `idempotency_key` returns the original `transaction_id` instead of charging twice.
+
+## 5. Try the other protocols
 
 **List the MCP tools.** The same operations are available to MCP clients as tools:
 
@@ -97,7 +127,7 @@ curl -s -X POST localhost:8080/api/v1/mcp/message \
 curl -s localhost:8080/api/v1/openapi.json
 ```
 
-## 5. Run the tests
+## 6. Run the tests
 
 ```bash
 cargo test --workspace
