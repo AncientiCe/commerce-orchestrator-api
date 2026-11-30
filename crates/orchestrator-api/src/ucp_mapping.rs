@@ -112,6 +112,14 @@ fn latest_profile(base: &str, advertised: &AdvertisedCapabilities) -> WellKnownU
         )),
         endpoint: Some(format!("{base}{UCP_MCP_PATH}")),
     });
+    // UCP's A2A binding: the endpoint is the Agent Card, and A2A has no schema.
+    shopping.push(UcpServiceBinding {
+        version: version.to_string(),
+        spec: spec_url(version, "overview"),
+        transport: "a2a".to_string(),
+        schema: None,
+        endpoint: Some(format!("{base}/.well-known/agent-card.json")),
+    });
     if advertised.embedded_checkout {
         shopping.push(UcpServiceBinding {
             version: version.to_string(),

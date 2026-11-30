@@ -39,6 +39,9 @@ pub struct AppState {
     /// Currency UCP catalog prices are given in when the request's
     /// `context.currency` is absent (`UCP_CATALOG_CURRENCY`).
     pub catalog_currency: Option<String>,
+    /// Replies to recent UCP A2A messages, so a retried `messageId` is
+    /// answered again instead of applied twice.
+    pub(crate) a2a_replay: Arc<crate::routes::ReplayCache>,
 }
 
 impl AppState {
@@ -62,6 +65,7 @@ impl AppState {
             mpp: None,
             default_merchant_id: None,
             catalog_currency: None,
+            a2a_replay: Arc::default(),
         }
     }
 

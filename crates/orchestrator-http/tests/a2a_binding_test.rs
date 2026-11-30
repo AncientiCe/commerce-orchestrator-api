@@ -104,7 +104,10 @@ async fn the_agent_card_lists_only_skills_this_deployment_can_run() {
             .collect()
     };
     let bare = agent_card(&server()).await;
-    assert_eq!(ids(&bare), vec!["cart", "checkout", "order-lookup"]);
+    assert_eq!(
+        ids(&bare),
+        vec!["cart", "checkout", "order-lookup", "ucp-checkout"]
+    );
 
     let with_identity = agent_card(&server_for(AppState::new(
         facade().with_identity_link_provider(Arc::new(MockIdentityLinkProvider)),

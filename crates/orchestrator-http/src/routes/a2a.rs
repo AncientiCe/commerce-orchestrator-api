@@ -28,6 +28,7 @@ use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use futures_util::{stream, StreamExt};
 use orchestrator_api::AuthContext;
+use orchestrator_core::UCP_LATEST_VERSION;
 use orchestrator_observability::OpenStream;
 use serde_json::{json, Value};
 
@@ -84,6 +85,12 @@ pub async fn agent_card(State(state): State<AppState>) -> impl IntoResponse {
             &["commerce", "orders"],
         ),
     ];
+    skills.push(skill(
+        "ucp-checkout",
+        "UCP checkout",
+        "UCP's A2A checkout binding (extension https://ucp.dev/2026-08-25/specification/reference).          Send the UCP-Agent header and a DataPart {\"action\": \"add_to_checkout\" |          \"create_checkout\" | \"get_checkout\" | \"update_checkout\" | \"cancel_checkout\" |          \"complete_checkout\", ...}; the checkout comes back under a2a.ucp.checkout and the          contextId is the checkout id.",
+        &["commerce", "checkout", "ucp"],
+    ));
     if state.facade.supports_identity_linking() {
         skills.push(skill(
             "identity-linking",
@@ -121,6 +128,15 @@ pub async fn agent_card(State(state): State<AppState>) -> impl IntoResponse {
             "streaming": true,
             "pushNotifications": false,
             "extendedAgentCard": false,
+            "extensions": [{
+                "uri": super::ucp_a2a::ucp_extension_uri(),
+                "description": "Business agent supporting UCP checkout",
+                "params": {
+                    "capabilities": {
+                        "dev.ucp.shopping.checkout": [{ "version": UCP_LATEST_VERSION }],
+                    }
+                },
+            }],
         },
         "defaultInputModes": ["application/json"],
         "defaultOutputModes": ["application/json"],
@@ -154,6 +170,9 @@ pub(crate) struct A2aError {
     message: String,
     /// The JSON-RPC error code (A2A 1.0 §5.4).
     rpc_code: i64,
+    /// UCP error code (`invalid_profile_url`, ...) for UCP binding failures,
+    /// put in JSON-RPC `error.data.code` as UCP's JSON-RPC bindings do.
+    ucp_code: Option<&'static str>,
 }
 
 impl A2aError {
@@ -169,10 +188,23 @@ impl A2aError {
             domain: A2A_ERROR_DOMAIN,
             message: message.into(),
             rpc_code,
+            ucp_code: None,
         }
     }
 
-    fn invalid_params(message: impl Into<String>) -> Self {
+    /// A UCP discovery failure (`-32001`), such as a missing platform profile.
+    pub(crate) fn ucp_discovery(code: &'static str, content: String) -> Self {
+        Self {
+            status: StatusCode::BAD_REQUEST,
+            reason: code.to_ascii_uppercase(),
+            domain: "ucp.dev",
+            message: content,
+            rpc_code: -32001,
+            ucp_code: Some(code),
+        }
+    }
+
+    pub(crate) fn invalid_params(message: impl Into<String>) -> Self {
         Self::protocol(
             StatusCode::BAD_REQUEST,
             "INVALID_PARAMS",
@@ -239,6 +271,11 @@ impl A2aError {
             401 | 403 | 409 | 429 | 503 => self.status,
             _ => StatusCode::OK,
         };
+        let mut data = json!({ "reason": self.reason, "domain": self.domain });
+        if let Some(code) = self.ucp_code {
+            data["code"] = json!(code);
+            data["content"] = json!(self.message);
+        }
         a2a_json(
             status,
             json!({
@@ -247,14 +284,14 @@ impl A2aError {
                 "error": {
                     "code": self.rpc_code,
                     "message": self.message,
-                    "data": { "reason": self.reason, "domain": self.domain },
+                    "data": data,
                 }
             }),
         )
     }
 
     /// Short label for metrics; never caller-controlled text.
-    fn kind(&self) -> String {
+    pub(crate) fn kind(&self) -> String {
         self.reason.to_ascii_lowercase()
     }
 
@@ -291,6 +328,7 @@ impl From<ApiError> for A2aError {
             reason: code,
             domain: "commerce-orchestrator",
             message,
+            ucp_code: None,
         }
     }
 }
@@ -317,7 +355,7 @@ pub async fn post_operation(
     let outcome = match version_error(&headers) {
         Some(error) => Err(error),
         None => match serde_json::from_slice::<Value>(&body) {
-            Ok(request) => send_message(&auth, &state, &request, Dialect::V1).await,
+            Ok(request) => send_message(&auth, &state, &headers, &request, Dialect::V1).await,
             Err(error) => Err(A2aError::invalid_params(format!(
                 "body is not JSON: {error}"
             ))),
@@ -328,11 +366,36 @@ pub async fn post_operation(
         Err(error) => error.kind(),
     };
     orchestrator_observability::observe_operation(metric, &status, started.elapsed().as_secs_f64());
-    match outcome {
+    let response = match outcome {
         Ok(reply) if streaming => sse(vec![json!({ "message": reply })]),
         Ok(reply) => a2a_json(StatusCode::OK, json!({ "message": reply })),
         Err(error) => error.into_http(),
+    };
+    echo_extensions(&headers, response)
+}
+
+/// A2A extensions a request may activate (`A2A-Extensions`, or the
+/// `X-A2A-Extensions` name UCP's binding uses), echoed back on the response
+/// when this agent supports them.
+fn echo_extensions(headers: &HeaderMap, mut response: Response) -> Response {
+    let supported = super::ucp_a2a::ucp_extension_uri();
+    for name in ["a2a-extensions", "x-a2a-extensions"] {
+        let requested = headers
+            .get_all(name)
+            .iter()
+            .filter_map(|v| v.to_str().ok())
+            .flat_map(|v| v.split(','))
+            .any(|uri| uri.trim() == supported);
+        if requested {
+            orchestrator_observability::incr("a2a_ucp_extension_activated_total");
+            if let Ok(value) = header::HeaderValue::from_str(&supported) {
+                response
+                    .headers_mut()
+                    .insert(header::HeaderName::from_static(name), value);
+            }
+        }
     }
+    response
 }
 
 /// The message shapes of an A2A version.
@@ -377,6 +440,7 @@ impl Dialect {
 async fn send_message(
     auth: &AuthContext,
     state: &AppState,
+    headers: &HeaderMap,
     request: &Value,
     dialect: Dialect,
 ) -> Result<Value, A2aError> {
@@ -392,6 +456,17 @@ async fn send_message(
     }
     if let Some(task_id) = message["taskId"].as_str() {
         return Err(A2aError::task_not_found(task_id));
+    }
+    let datas: Vec<&serde_json::Map<String, Value>> = message["parts"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|part| part.get("data").and_then(Value::as_object))
+        .collect();
+    if super::ucp_a2a::is_ucp(&datas) {
+        orchestrator_observability::incr("a2a_message_send_ucp_checkout_total");
+        let reply = super::ucp_a2a::handle(auth, state, headers, message, &datas).await?;
+        return Ok(dialect.agent_message(reply.context_id, reply.data));
     }
     let envelope = message["parts"]
         .as_array()
@@ -510,7 +585,7 @@ pub async fn post_jsonrpc(
         &status,
         started.elapsed().as_secs_f64(),
     );
-    match outcome {
+    let response = match outcome {
         Ok(Reply::Result(result)) => a2a_json(
             StatusCode::OK,
             json!({ "jsonrpc": "2.0", "id": id, "result": result }),
@@ -519,7 +594,8 @@ pub async fn post_jsonrpc(
             json!({ "jsonrpc": "2.0", "id": id, "result": result }),
         ]),
         Err(error) => error.into_rpc(id),
-    }
+    };
+    echo_extensions(&headers, response)
 }
 
 /// A JSON-RPC result, sent as one response or as a one-event stream.
@@ -559,18 +635,18 @@ async fn dispatch_rpc(
     };
     match method {
         "SendMessage" => {
-            let reply = send_message(&auth, state, params, dialect).await?;
+            let reply = send_message(&auth, state, headers, params, dialect).await?;
             Ok(Reply::Result(json!({ "message": reply })))
         }
         "SendStreamingMessage" => {
-            let reply = send_message(&auth, state, params, dialect).await?;
+            let reply = send_message(&auth, state, headers, params, dialect).await?;
             Ok(Reply::Stream(json!({ "message": reply })))
         }
         "message/send" => Ok(Reply::Result(
-            send_message(&auth, state, params, dialect).await?,
+            send_message(&auth, state, headers, params, dialect).await?,
         )),
         "message/stream" => Ok(Reply::Stream(
-            send_message(&auth, state, params, dialect).await?,
+            send_message(&auth, state, headers, params, dialect).await?,
         )),
         "GetTask" | "CancelTask" | "SubscribeToTask" | "tasks/get" | "tasks/cancel"
         | "tasks/resubscribe" => Err(A2aError::task_not_found(&task_id())),
