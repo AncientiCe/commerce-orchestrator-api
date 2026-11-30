@@ -75,7 +75,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
                 &prod.components.payment_base_url,
                 prod.client_config_for(config::Provider::Payment)?,
             )
-            .map_err(|e| format!("payment adapter: {}", e))?,
+            .map_err(|e| format!("payment adapter: {}", e))?
+            .with_authentication(prod.components.payment_authentication_enabled),
         );
         let receipt = Arc::new(
             integration_adapters::ReceiptHttpAdapter::new(

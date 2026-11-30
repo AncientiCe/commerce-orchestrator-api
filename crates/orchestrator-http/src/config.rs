@@ -497,6 +497,12 @@ pub struct ComponentsConfig {
     /// Optional identity system. Without it identity linking returns `501` and
     /// the capability is not advertised.
     pub identity_link_base_url: Option<String>,
+    /// Whether the payment service implements 3DS2 step-up
+    /// (`PAYMENT_AUTHENTICATION_ENABLED`). Off by default: UCP payment
+    /// authentication and ACP `3ds` interventions are then not advertised, and
+    /// a step-up request from the payment service is treated as a decline.
+    #[serde(default)]
+    pub payment_authentication_enabled: bool,
 }
 
 impl ComponentsConfig {
@@ -530,6 +536,9 @@ impl ComponentsConfig {
             if let Ok(v) = std::env::var(key) {
                 *opt = Self::trim_opt(Some(v));
             }
+        }
+        if let Ok(v) = std::env::var("PAYMENT_AUTHENTICATION_ENABLED") {
+            self.payment_authentication_enabled = parse_flag(&v);
         }
     }
 
@@ -587,8 +596,17 @@ impl ComponentsConfig {
                 .identity_link_base_url
                 .clone()
                 .filter(|s| !s.is_empty()),
+            payment_authentication_enabled: self.payment_authentication_enabled,
         })
     }
+}
+
+/// `1`, `true` and `yes` (any case) switch a flag on; anything else is off.
+fn parse_flag(value: &str) -> bool {
+    matches!(
+        value.trim().to_ascii_lowercase().as_str(),
+        "1" | "true" | "yes"
+    )
 }
 
 /// Resolved component URLs (all present).
@@ -603,6 +621,7 @@ pub struct ResolvedComponents {
     pub fulfillment_base_url: Option<String>,
     pub payment_delegation_base_url: Option<String>,
     pub identity_link_base_url: Option<String>,
+    pub payment_authentication_enabled: bool,
 }
 
 /// Full server configuration. Can be loaded from YAML and overridden by env.
@@ -1372,6 +1391,34 @@ mod tests {
     /// Deterministic 32-byte seed, base64url, for tests only.
     const TEST_SEED: &str = "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8";
     const OTHER_TEST_SEED: &str = "IB8eHRwbGhkYFxYVFBMSERAPDg0MCwoJCAcGBQQDAgE";
+
+    #[test]
+    fn payment_authentication_is_off_unless_switched_on() {
+        let config = production_ready_config();
+        assert!(
+            !config
+                .components
+                .require_all()
+                .unwrap()
+                .payment_authentication_enabled
+        );
+        for (value, expected) in [("true", true), ("YES", true), ("1", true), ("no", false)] {
+            assert_eq!(
+                parse_flag(value),
+                expected,
+                "PAYMENT_AUTHENTICATION_ENABLED={value}"
+            );
+        }
+        let mut config = production_ready_config();
+        config.components.payment_authentication_enabled = true;
+        assert!(
+            config
+                .components
+                .require_all()
+                .unwrap()
+                .payment_authentication_enabled
+        );
+    }
 
     #[test]
     fn default_invocation_serves_traffic() {

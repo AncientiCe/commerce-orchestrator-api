@@ -20,9 +20,10 @@ use integration_adapters::{
     ReceiptHttpAdapter, TaxHttpAdapter,
 };
 use orchestrator_core::contract::{
-    CartId, CartLineProjection, CartProjection, CartStatus, CheckoutRequest, CustomerHint,
-    LocationHint, PaymentIntent, PaymentLifecycleRequest, PaymentMethodType, PaymentState,
-    TotalsBreakdown, TransactionResult, TransactionStatus,
+    AuthenticationOutcome, AuthenticationResult, CartId, CartLineProjection, CartProjection,
+    CartStatus, CheckoutRequest, CustomerHint, LocationHint, PaymentIntent,
+    PaymentLifecycleRequest, PaymentMethodType, PaymentState, TotalsBreakdown, TransactionResult,
+    TransactionStatus,
 };
 use orchestrator_core::discount::AppliedDiscount;
 use orchestrator_core::fulfillment::{
@@ -30,9 +31,9 @@ use orchestrator_core::fulfillment::{
     FulfillmentOption, FulfillmentState, PostalAddress,
 };
 use provider_contracts::{
-    CatalogProvider, FulfillmentProvider, FulfillmentQuoteRequest, GeoProvider,
-    IdentityLinkProvider, IdentityLinkRequest, PaymentDelegationProvider, PaymentDelegationRequest,
-    PaymentProvider, PricingProvider, ReceiptProvider, TaxProvider,
+    AuthenticationStatus, CatalogProvider, FulfillmentProvider, FulfillmentQuoteRequest,
+    GeoProvider, IdentityLinkProvider, IdentityLinkRequest, PaymentDelegationProvider,
+    PaymentDelegationRequest, PaymentProvider, PricingProvider, ReceiptProvider, TaxProvider,
 };
 use serde_json::Value;
 use wiremock::matchers::{method, path_regex};
@@ -362,6 +363,16 @@ fn transaction_result(full: bool) -> TransactionResult {
     }
 }
 
+fn authentication_result(full: bool) -> AuthenticationResult {
+    AuthenticationResult {
+        outcome: AuthenticationOutcome::Authenticated,
+        electronic_commerce_indicator: full.then(|| "05".to_string()),
+        three_ds_cryptogram: full.then(|| "cavv_1".to_string()),
+        transaction_id: full.then(|| "ds_txn_1".to_string()),
+        version: full.then(|| "2.2.0".to_string()),
+    }
+}
+
 fn lifecycle() -> PaymentLifecycleRequest {
     PaymentLifecycleRequest {
         tenant_id: "tenant_1".to_string(),
@@ -402,8 +413,28 @@ async fn exercise_adapters(base: &str, full: bool) {
     let geo = GeoHttpAdapter::new(base, config()).unwrap();
     geo.check(&cart, &request).await.expect("geo check");
 
-    let payment = PaymentHttpAdapter::new(base, config()).unwrap();
+    let payment = PaymentHttpAdapter::new(base, config())
+        .unwrap()
+        .with_authentication(true);
     payment.authorize(&request).await.expect("authorize");
+    payment
+        .authorize_with_authentication(&request)
+        .await
+        .expect("authorize with authentication");
+    assert!(
+        matches!(
+            payment
+                .authentication_status("auth_1")
+                .await
+                .expect("authentication status"),
+            AuthenticationStatus::Completed(_)
+        ),
+        "authentication status example is not a finished authentication"
+    );
+    payment
+        .authorize_authenticated(&request, "auth_1", &authentication_result(full))
+        .await
+        .expect("authorize authenticated");
     payment.capture(&lifecycle()).await.expect("capture");
     payment.void(&lifecycle()).await.expect("void");
     payment.refund(&lifecycle()).await.expect("refund");

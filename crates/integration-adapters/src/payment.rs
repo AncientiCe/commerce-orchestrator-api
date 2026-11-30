@@ -2,9 +2,13 @@
 
 use async_trait::async_trait;
 use orchestrator_core::contract::{
-    CheckoutRequest, PaymentLifecycleRequest, PaymentMethodType, PaymentState,
+    AuthenticationResult, CheckoutRequest, PaymentAuthentication, PaymentLifecycleRequest,
+    PaymentMethodType, PaymentState,
 };
-use provider_contracts::{AuthResult, PaymentError, PaymentOperationResult, PaymentProvider};
+use provider_contracts::{
+    AuthResult, AuthenticationStatus, AuthorizeOutcome, PaymentError, PaymentOperationResult,
+    PaymentProvider,
+};
 
 use crate::client::{build_client, get_with_retry, post_json, ClientConfig, RequestOptions};
 use crate::error::AdapterError;
@@ -14,6 +18,24 @@ use crate::error::AdapterError;
 pub struct AuthResponse {
     pub authorized: bool,
     pub reference: String,
+    /// Present when the issuer wants 3DS2 authentication before authorizing.
+    #[serde(default)]
+    pub authentication_required: Option<PaymentAuthentication>,
+}
+
+/// Response DTO for `GET /authentication/{authentication_id}`.
+#[derive(Debug, serde::Deserialize)]
+struct AuthenticationStatusResponse {
+    status: String,
+    #[serde(default)]
+    result: Option<AuthenticationResult>,
+}
+
+/// Request body for `POST /authentication/{authentication_id}/authorize`.
+#[derive(serde::Serialize)]
+struct AuthenticatedAuthorizeRequest<'a> {
+    checkout: &'a CheckoutRequest,
+    result: &'a AuthenticationResult,
 }
 
 impl From<AuthResponse> for AuthResult {
@@ -47,6 +69,8 @@ pub struct PaymentHttpAdapter {
     client: reqwest::Client,
     base_url: String,
     config: ClientConfig,
+    /// Whether the payment service implements the 3DS2 step-up endpoints.
+    authentication: bool,
 }
 
 impl PaymentHttpAdapter {
@@ -56,7 +80,15 @@ impl PaymentHttpAdapter {
             client,
             base_url: base_url.into(),
             config,
+            authentication: false,
         })
+    }
+
+    /// Declare that the payment service implements 3DS2 step-up
+    /// (`authentication_required` on authorize, and the `/authentication` endpoints).
+    pub fn with_authentication(mut self, enabled: bool) -> Self {
+        self.authentication = enabled;
+        self
     }
 
     fn base(&self) -> &str {
@@ -83,6 +115,29 @@ impl PaymentHttpAdapter {
         format!("{}/state/{}", self.base(), transaction_id)
     }
 
+    /// `{base}/authentication/{authentication_id}[/{action}]`, with the provider's
+    /// id encoded as one path segment.
+    fn authentication_url(
+        &self,
+        authentication_id: &str,
+        action: Option<&str>,
+    ) -> Result<String, PaymentError> {
+        let invalid =
+            || PaymentError::AuthFailed(format!("invalid PAYMENT_BASE_URL {}", self.base()));
+        let mut url = url::Url::parse(self.base()).map_err(|_| invalid())?;
+        {
+            let mut segments = url.path_segments_mut().map_err(|_| invalid())?;
+            segments
+                .pop_if_empty()
+                .push("authentication")
+                .push(authentication_id);
+            if let Some(action) = action {
+                segments.push(action);
+            }
+        }
+        Ok(url.to_string())
+    }
+
     fn mpp_headers(&self, request: &CheckoutRequest) -> Vec<(String, String)> {
         if request.payment_intent.payment_method_type != Some(PaymentMethodType::Mpp) {
             return Vec::new();
@@ -101,18 +156,67 @@ impl PaymentHttpAdapter {
 #[async_trait]
 impl PaymentProvider for PaymentHttpAdapter {
     async fn authorize(&self, request: &CheckoutRequest) -> Result<AuthResult, PaymentError> {
-        let url = self.authorize_url();
-        let headers = self.mpp_headers(request);
-        let options = RequestOptions::new()
-            .with_idempotency_key(&request.idempotency_key)
-            .with_headers(&headers);
-        let resp = post_json(&self.client, &url, request, &self.config, &options)
+        self.post_authorize(request).await.map(AuthResult::from)
+    }
+
+    fn supports_authentication(&self) -> bool {
+        self.authentication
+    }
+
+    async fn authorize_with_authentication(
+        &self,
+        request: &CheckoutRequest,
+    ) -> Result<AuthorizeOutcome, PaymentError> {
+        let mut body = self.post_authorize(request).await?;
+        Ok(match body.authentication_required.take() {
+            Some(authentication) => {
+                AuthorizeOutcome::AuthenticationRequired(Box::new(authentication))
+            }
+            None => AuthorizeOutcome::Completed(body.into()),
+        })
+    }
+
+    async fn authentication_status(
+        &self,
+        authentication_id: &str,
+    ) -> Result<AuthenticationStatus, PaymentError> {
+        let url = self.authentication_url(authentication_id, None)?;
+        let resp = get_with_retry(&self.client, &url, None::<&str>, &self.config)
             .await
             .map_err(PaymentError::from)?;
-        let body: AuthResponse = resp
-            .json()
+        let body: AuthenticationStatusResponse = resp.json().await.map_err(|e| {
+            PaymentError::AuthFailed(format!("invalid authentication status response: {e}"))
+        })?;
+        match (body.status.as_str(), body.result) {
+            ("pending", _) => Ok(AuthenticationStatus::Pending),
+            ("completed", Some(result)) => Ok(AuthenticationStatus::Completed(result)),
+            (status, _) => Err(PaymentError::AuthFailed(format!(
+                "authentication status {status:?} without a usable result"
+            ))),
+        }
+    }
+
+    async fn authorize_authenticated(
+        &self,
+        request: &CheckoutRequest,
+        authentication_id: &str,
+        result: &AuthenticationResult,
+    ) -> Result<AuthResult, PaymentError> {
+        let url = self.authentication_url(authentication_id, Some("authorize"))?;
+        // A key of its own: the provider already answered the checkout's key
+        // with the step-up, and must not replay that for the authorization.
+        let idempotency_key = format!("{}:authenticated", request.idempotency_key);
+        let options = RequestOptions::new().with_idempotency_key(&idempotency_key);
+        let body = AuthenticatedAuthorizeRequest {
+            checkout: request,
+            result,
+        };
+        let resp = post_json(&self.client, &url, &body, &self.config, &options)
             .await
-            .map_err(|e| PaymentError::AuthFailed(format!("invalid authorize response: {}", e)))?;
+            .map_err(PaymentError::from)?;
+        let body: AuthResponse = resp.json().await.map_err(|e| {
+            PaymentError::AuthFailed(format!("invalid authenticated authorize response: {e}"))
+        })?;
         Ok(body.into())
     }
 
@@ -178,6 +282,25 @@ impl PaymentProvider for PaymentHttpAdapter {
         }
         let body: PaymentStateDto = resp.json().await.ok()?;
         body.to_payment_state()
+    }
+}
+
+impl PaymentHttpAdapter {
+    async fn post_authorize(
+        &self,
+        request: &CheckoutRequest,
+    ) -> Result<AuthResponse, PaymentError> {
+        let url = self.authorize_url();
+        let headers = self.mpp_headers(request);
+        let options = RequestOptions::new()
+            .with_idempotency_key(&request.idempotency_key)
+            .with_headers(&headers);
+        let resp = post_json(&self.client, &url, request, &self.config, &options)
+            .await
+            .map_err(PaymentError::from)?;
+        resp.json()
+            .await
+            .map_err(|e| PaymentError::AuthFailed(format!("invalid authorize response: {}", e)))
     }
 }
 
