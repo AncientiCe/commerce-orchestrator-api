@@ -1,0 +1,24 @@
+[book]
+title = "Commerce Orchestrator"
+description = "Rust middleware that lets AI agents shop and check out against your existing commerce APIs, over UCP, ACP, A2A, MCP, AP2 and MPP."
+authors = ["Commerce Orchestrator contributors"]
+language = "en"
+src = "."
+
+[build]
+build-dir = "../target/book"
+create-missing = false
+# The index preprocessor renames README.md chapters to index.html but leaves
+# links to them pointing at README.html. Without it, README.md links work in
+# the book and on GitHub alike. (No chapter uses {{#include}}.)
+use-default-preprocessors = false
+
+[output.html]
+site-url = "/commerce-orchestrator-api/"
+git-repository-url = "https://github.com/AncientiCe/commerce-orchestrator-api"
+edit-url-template = "https://github.com/AncientiCe/commerce-orchestrator-api/edit/main/docs/{path}"
+additional-js = ["theme/mermaid-init.js"]
+no-section-label = true
+
+[output.html.search]
+enable = true
