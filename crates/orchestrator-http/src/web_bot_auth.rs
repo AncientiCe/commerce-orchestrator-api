@@ -11,7 +11,6 @@ use orchestrator_api::{MessageComponents, WebBotIdentity, WebBotSignature};
 use serde_json::Value;
 use std::{
     collections::{BTreeMap, BTreeSet},
-    net::{IpAddr, SocketAddr},
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -55,119 +54,36 @@ impl HttpsDirectories {
         Ok(Self { allowed })
     }
 }
-fn public_address(ip: IpAddr) -> bool {
-    match ip {
-        IpAddr::V4(ip) => {
-            let [a, b, c, _] = ip.octets();
-            !(ip.is_private()
-                || ip.is_loopback()
-                || ip.is_link_local()
-                || ip.is_broadcast()
-                || ip.is_documentation()
-                || ip.is_unspecified()
-                || ip.is_multicast()
-                || a == 0
-                || a >= 240
-                || (a == 100 && (64..=127).contains(&b))
-                || (a == 192 && b == 0 && c == 0)
-                || (a == 198 && (b == 18 || b == 19)))
-        }
-        IpAddr::V6(ip) => {
-            // Accept only global unicast; reject transition/mapped and special ranges.
-            let segments = ip.segments();
-            segments[0] & 0xe000 == 0x2000
-                && !(segments[0] == 0x2001 && segments[1] <= 0x1ff)
-                && !(segments[0] == 0x2001 && segments[1] == 0xdb8)
-                && segments[0] != 0x2002
-        }
-    }
-}
 #[async_trait::async_trait]
 impl DirectoryResolver for HttpsDirectories {
     async fn resolve(&self, value: &str) -> Result<DirectoryDocument, String> {
         if !self.allowed.contains(value) {
             return Err("directory URL is not allowed".into());
         }
-        let url = url::Url::parse(value).map_err(|_| "invalid directory URL")?;
-        let host = url.host_str().ok_or("missing directory host")?;
-        let port = url
-            .port_or_known_default()
-            .ok_or("missing directory port")?;
-        let addresses: Vec<SocketAddr> = tokio::time::timeout(
-            Duration::from_secs(3),
-            tokio::net::lookup_host((host, port)),
+        let url = crate::outbound::https_url(value).map_err(|e| format!("directory: {e}"))?;
+        // The well-known location must declare the directory media type.
+        let media_types: &[&str] = if url.path() == "/.well-known/http-message-signatures-directory"
+        {
+            &["application/http-message-signatures-directory+json"]
+        } else {
+            &[]
+        };
+        let fetched = crate::outbound::fetch(
+            &url,
+            "application/http-message-signatures-directory+json, application/jwk-set+json, application/json",
+            media_types,
+            crate::outbound::FetchLimits {
+                max_bytes: 65536,
+                default_max_age: 60,
+                max_max_age: 300,
+            },
         )
         .await
-        .map_err(|_| "directory DNS timeout")?
-        .map_err(|_| "directory DNS failure")?
-        .collect();
-        if addresses.is_empty() || addresses.iter().any(|a| !public_address(a.ip())) {
-            return Err("directory resolved to a prohibited address".into());
-        }
-        let client = reqwest::Client::builder()
-            .https_only(true)
-            .no_proxy()
-            .redirect(reqwest::redirect::Policy::none())
-            .connect_timeout(Duration::from_secs(3))
-            .timeout(Duration::from_secs(5))
-            .resolve_to_addrs(host, &addresses)
-            .build()
-            .map_err(|_| "directory client failure")?;
-        let mut response=client.get(url.clone()).header("accept","application/http-message-signatures-directory+json, application/jwk-set+json, application/json").send().await.map_err(|_|"directory fetch failed")?;
-        if response.status() != reqwest::StatusCode::OK {
-            return Err("directory did not return 200".into());
-        }
-        if url.path() == "/.well-known/http-message-signatures-directory"
-            && response
-                .headers()
-                .get("content-type")
-                .and_then(|v| v.to_str().ok())
-                .map(|v| v.split(';').next().unwrap_or("").trim())
-                != Some("application/http-message-signatures-directory+json")
-        {
-            return Err("incorrect directory media type".into());
-        }
-        let cache_control = response
-            .headers()
-            .get("cache-control")
-            .and_then(|v| v.to_str().ok())
-            .unwrap_or("");
-        let max_age = if cache_control
-            .split(',')
-            .any(|v| matches!(v.trim(), "no-store" | "no-cache"))
-        {
-            0
-        } else {
-            cache_control
-                .split(',')
-                .find_map(|v| {
-                    v.trim()
-                        .strip_prefix("max-age=")?
-                        .trim_matches('"')
-                        .parse::<u64>()
-                        .ok()
-                })
-                .unwrap_or(60)
-                .min(300)
-        };
-        if response.content_length().is_some_and(|size| size > 65536) {
-            return Err("directory too large".into());
-        }
-        let mut bytes = Vec::new();
-        while let Some(chunk) = response
-            .chunk()
-            .await
-            .map_err(|_| "directory read failed")?
-        {
-            if bytes.len() + chunk.len() > 65536 {
-                return Err("directory too large".into());
-            }
-            bytes.extend_from_slice(&chunk);
-        }
-        let jwks = serde_json::from_slice(&bytes).map_err(|_| "invalid directory JSON")?;
+        .map_err(|e| format!("directory: {e}"))?;
+        let jwks = serde_json::from_slice(&fetched.body).map_err(|_| "invalid directory JSON")?;
         Ok(DirectoryDocument {
             jwks,
-            max_age_seconds: max_age,
+            max_age_seconds: fetched.max_age_seconds,
         })
     }
 }

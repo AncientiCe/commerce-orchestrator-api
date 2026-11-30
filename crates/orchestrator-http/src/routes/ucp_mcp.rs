@@ -43,6 +43,7 @@ use crate::auth::AuthContextExtractor;
 use crate::dto::{UcpCartRequestDto, UcpCartResponseDto, UcpEnvelopeDto};
 use crate::error::ApiError;
 use crate::state::AppState;
+use crate::ucp_negotiation::{tool_capability, NegotiationError};
 
 /// The official OpenRPC description of the binding, vendored unmodified with
 /// the other UCP `2026-08-25` artifacts. Tool definitions are derived from it.
@@ -316,6 +317,8 @@ enum Failure {
     InvalidParams(String),
     /// `meta.ucp-agent.profile` missing or not a URL.
     InvalidProfile(String),
+    /// The platform profile could not be negotiated.
+    Negotiation(NegotiationError),
     /// A business outcome, reported as a result holding a UCP error response.
     Business {
         code: String,
@@ -346,6 +349,7 @@ impl Failure {
         match self {
             Failure::InvalidParams(_) => "invalid_params".to_string(),
             Failure::InvalidProfile(_) => "invalid_profile_url".to_string(),
+            Failure::Negotiation(error) => error.code().to_string(),
             Failure::Business { code, .. } => code.clone(),
             Failure::Protocol { code, .. } => code.to_ascii_lowercase(),
         }
@@ -362,6 +366,13 @@ impl Failure {
                 UCP_DISCOVERY_ERROR,
                 "UCP discovery failed",
                 Some(json!({ "code": "invalid_profile_url", "content": content })),
+            ),
+            Failure::Negotiation(error) => rpc_error(
+                error.status(),
+                id,
+                UCP_DISCOVERY_ERROR,
+                "UCP discovery failed",
+                Some(json!({ "code": error.code(), "content": error.content() })),
             ),
             Failure::Business {
                 code,
@@ -462,15 +473,51 @@ async fn run_tool(
     tool: &ToolSpec,
     arguments: &Value,
 ) -> Result<Value, Failure> {
+    if !arguments.is_object() {
+        return Err(Failure::InvalidParams(
+            "arguments must be an object".to_string(),
+        ));
+    }
+    // `meta["ucp-agent"]` identifies the platform; without it the call is a
+    // discovery failure rather than a malformed one.
+    let meta = &arguments["meta"];
+    check_profile(meta)?;
+    let negotiated = match &state.ucp_negotiation {
+        Some(negotiator) => {
+            let negotiated = negotiator
+                .negotiate(
+                    "mcp",
+                    meta["ucp-agent"]["profile"].as_str(),
+                    &state.ucp_business_capabilities(),
+                )
+                .await
+                .map_err(Failure::Negotiation)?;
+            match negotiator.admit(negotiated, tool_capability(&tool.name)) {
+                Ok(negotiated) => negotiated,
+                Err(incompatible) => return Ok(incompatible),
+            }
+        }
+        None => None,
+    };
+    let mut payload = run_operation(state, auth, tool, arguments, meta).await?;
+    if let Some(negotiated) = negotiated {
+        negotiated.restrict(&mut payload);
+    }
+    Ok(payload)
+}
+
+async fn run_operation(
+    state: &AppState,
+    auth: &AuthContext,
+    tool: &ToolSpec,
+    arguments: &Value,
+    meta: &Value,
+) -> Result<Value, Failure> {
     let Some(args) = arguments.as_object() else {
         return Err(Failure::InvalidParams(
             "arguments must be an object".to_string(),
         ));
     };
-    // `meta["ucp-agent"]` identifies the platform; without it the call is a
-    // discovery failure rather than a malformed one.
-    let meta = &arguments["meta"];
-    check_profile(meta)?;
     if let Some(missing) = tool.required.iter().find(|p| !args.contains_key(*p)) {
         return Err(Failure::InvalidParams(format!(
             "missing required argument: {missing}"
@@ -560,8 +607,9 @@ fn existing_id(id: String) -> Result<String, Failure> {
     }
 }
 
-/// `meta.ucp-agent.profile` must be an absolute http(s) URL. The profile is not
-/// fetched: platform profile negotiation is not implemented yet.
+/// `meta.ucp-agent.profile` must be an absolute http(s) URL. With negotiation
+/// enabled (`UCP_PROFILE_NEGOTIATION`), the profile is then fetched and must
+/// also be HTTPS.
 fn check_profile(meta: &Value) -> Result<(), Failure> {
     let profile = meta["ucp-agent"]["profile"].as_str().ok_or_else(|| {
         Failure::InvalidProfile("meta[\"ucp-agent\"].profile is required".to_string())

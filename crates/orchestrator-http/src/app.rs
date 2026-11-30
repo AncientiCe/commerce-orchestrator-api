@@ -12,13 +12,18 @@ pub fn app() -> Router<AppState> {
     routes::router()
 }
 
-/// Wrap a router in the UCP signing layers.
+/// Wrap a router in the UCP request layers: platform profile negotiation
+/// (innermost, so responses are narrowed before they are signed), Web Bot Auth,
+/// request signature verification and response signing.
 ///
-/// Both layers are no-ops unless the state carries the corresponding keys, so
-/// this is applied unconditionally and the deployment's configuration decides
-/// whether signatures are produced or required.
+/// Every layer is a no-op unless the state configures it, so this is applied
+/// unconditionally and the deployment's configuration decides what runs.
 pub fn signed_router(router: Router<AppState>, state: AppState) -> Router<AppState> {
     router
+        .layer(middleware::from_fn_with_state(
+            state.clone(),
+            crate::ucp_negotiation::negotiate_rest,
+        ))
         .layer(middleware::from_fn_with_state(
             state.clone(),
             crate::web_bot_auth::verify_request,

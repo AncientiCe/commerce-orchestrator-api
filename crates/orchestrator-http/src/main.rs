@@ -253,6 +253,21 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         Some(currency) => state.with_catalog_currency(currency),
         None => state,
     };
+    let state = match server_config.server.profile_negotiation()? {
+        orchestrator_http::ucp_negotiation::NegotiationMode::Off => state,
+        mode => {
+            tracing::info!(
+                mode = mode.as_str(),
+                "UCP platform profile negotiation enabled"
+            );
+            state.with_ucp_negotiation(Arc::new(
+                orchestrator_http::ucp_negotiation::UcpNegotiator::new(
+                    mode,
+                    Arc::new(orchestrator_http::ucp_negotiation::HttpsProfileFetcher),
+                ),
+            ))
+        }
+    };
     let state = match server_config.server.mpp_settings()? {
         Some(settings) => {
             tracing::info!(
