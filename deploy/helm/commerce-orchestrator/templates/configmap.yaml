@@ -1,0 +1,43 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "orchestrator.fullname" . }}
+  labels:
+    {{- include "orchestrator.labels" . | nindent 4 }}
+data:
+  ENV: {{ .Values.config.env | quote }}
+  BIND_ADDR: {{ .Values.config.bindAddr | quote }}
+  RUST_LOG: {{ .Values.config.rustLog | quote }}
+  PUBLIC_BASE_URL: {{ required "config.publicBaseUrl is required" .Values.config.publicBaseUrl | quote }}
+  AUTH_MODE: {{ .Values.auth.mode | quote }}
+  CATALOG_BASE_URL: {{ required "providers.catalog is required" .Values.providers.catalog | quote }}
+  PRICING_BASE_URL: {{ required "providers.pricing is required" .Values.providers.pricing | quote }}
+  TAX_BASE_URL: {{ required "providers.tax is required" .Values.providers.tax | quote }}
+  GEO_BASE_URL: {{ required "providers.geo is required" .Values.providers.geo | quote }}
+  PAYMENT_BASE_URL: {{ required "providers.payment is required" .Values.providers.payment | quote }}
+  RECEIPT_BASE_URL: {{ required "providers.receipt is required" .Values.providers.receipt | quote }}
+  {{- with .Values.providers.fulfillment }}
+  FULFILLMENT_BASE_URL: {{ . | quote }}
+  {{- end }}
+  {{- with .Values.providers.paymentDelegation }}
+  PAYMENT_DELEGATION_BASE_URL: {{ . | quote }}
+  {{- end }}
+  {{- with .Values.providers.identityLink }}
+  IDENTITY_LINK_BASE_URL: {{ . | quote }}
+  {{- end }}
+  {{- with .Values.auth.tenantId }}
+  AUTH_TENANT_ID: {{ . | quote }}
+  {{- end }}
+  {{- with .Values.auth.callerId }}
+  AUTH_CALLER_ID: {{ . | quote }}
+  {{- end }}
+  {{- with .Values.signing.alg }}
+  UCP_SIGNING_KEY_ALG: {{ . | quote }}
+  {{- end }}
+  OUTBOX_INTERVAL_MS: {{ .Values.config.outbox.intervalMs | quote }}
+  OUTBOX_BATCH_SIZE: {{ .Values.config.outbox.batchSize | quote }}
+  OUTBOX_MAX_ATTEMPTS: {{ .Values.config.outbox.maxAttempts | quote }}
+  OUTBOX_DRAIN_TIMEOUT_SECS: {{ .Values.config.outbox.drainTimeoutSecs | quote }}
+  {{- range $key, $value := .Values.config.extraEnv }}
+  {{ $key }}: {{ $value | quote }}
+  {{- end }}

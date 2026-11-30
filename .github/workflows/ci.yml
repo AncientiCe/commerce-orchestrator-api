@@ -155,3 +155,32 @@ jobs:
         uses: docker://rhysd/actionlint:1.7.12
         with:
           args: -color
+
+  helm:
+    name: Helm chart (lint and template)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Helm
+        uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+        with:
+          version: v3.19.0
+
+      - name: Lint and render
+        env:
+          CHART: deploy/helm/commerce-orchestrator
+        run: |
+          prod=(--set database.url=postgres://u:p@db:5432/o --set auth.bearerToken=t \
+                --set signing.keyId=k --set signing.key=s)
+          helm lint --strict "$CHART" "${prod[@]}"
+          helm lint --strict "$CHART" --set config.env=development
+          helm template ci "$CHART" "${prod[@]}" > /dev/null
+          helm template ci "$CHART" --set existingSecret=orchestrator-secret \
+            --set serviceMonitor.enabled=true > /dev/null
+          # Production defaults must refuse to render without credentials.
+          if helm template ci "$CHART" > /dev/null 2>&1; then
+            echo "::error::the chart rendered in production without a database URL or signing key"
+            exit 1
+          fi

@@ -200,6 +200,7 @@ UCP_SIGNING_KEY=$(openssl rand -base64 32)
    docker build -t <your-registry>/commerce-orchestrator-api:<tag> .
    docker push <your-registry>/commerce-orchestrator-api:<tag>
    ```
+   With Helm, install the chart in [`deploy/helm/commerce-orchestrator`](../deploy/helm/commerce-orchestrator) instead of steps 2 to 5; see [deployment](../deploy/README.md#helm).
 2. **Edit manifests** under `deploy/kubernetes/`:
    - `configmap.yaml`: Set all six `*_BASE_URL` to your staging service URLs, plus any optional providers you run (`FULFILLMENT_BASE_URL`, `PAYMENT_DELEGATION_BASE_URL`, `IDENTITY_LINK_BASE_URL`).
    - `secret.yaml` or create the secret manually: Set `DATABASE_URL`, auth variables based on `AUTH_MODE` (`AUTH_BEARER_TOKEN` or `AUTH_JWT_HS256_SECRET`), the signing key pair (`UCP_SIGNING_KEY_ID`, `UCP_SIGNING_KEY`), and optional `AUTH_TENANT_ID`, `AUTH_CALLER_ID`.

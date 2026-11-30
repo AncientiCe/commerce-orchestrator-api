@@ -391,3 +391,74 @@ fn the_docker_builder_meets_the_workspace_rust_version() {
         "Dockerfile builds with rust:{image} but the workspace needs Rust {declared}"
     );
 }
+
+fn helm_file(name: &str) -> Value {
+    let path = deploy_dir()
+        .join("helm")
+        .join("commerce-orchestrator")
+        .join(name);
+    let raw =
+        std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("read {}: {}", path.display(), e));
+    serde_norway::from_str(&raw).unwrap_or_else(|e| panic!("parse {}: {}", path.display(), e))
+}
+
+/// The chart installs the release it ships with: its appVersion is the default
+/// image tag, so it moves with the workspace version like every other pin.
+#[test]
+fn helm_chart_installs_the_current_release_image() {
+    let chart = helm_file("Chart.yaml");
+    assert_eq!(
+        chart["appVersion"].as_str(),
+        Some(env!("CARGO_PKG_VERSION")),
+        "Chart.yaml appVersion must track the workspace version"
+    );
+    assert_eq!(chart["apiVersion"].as_str(), Some("v2"));
+
+    let values = helm_file("values.yaml");
+    assert_eq!(
+        values["image"]["repository"].as_str(),
+        Some(PUBLISHED_IMAGE),
+        "the chart pulls the published image by default"
+    );
+    assert_eq!(
+        values["image"]["tag"].as_str(),
+        Some(""),
+        "an empty tag falls back to appVersion, so there is one pin to bump"
+    );
+}
+
+/// The chart defaults keep the same availability guarantees as the manifests.
+#[test]
+fn helm_chart_defaults_match_the_manifest_topology() {
+    let values = helm_file("values.yaml");
+    let deployment = manifest("deployment.yaml");
+    let hpa = manifest("hpa.yaml");
+    let pdb = manifest("pdb.yaml");
+
+    assert_eq!(values["replicaCount"], deployment["spec"]["replicas"]);
+    assert_eq!(
+        values["autoscaling"]["minReplicas"],
+        hpa["spec"]["minReplicas"]
+    );
+    assert_eq!(
+        values["autoscaling"]["maxReplicas"],
+        hpa["spec"]["maxReplicas"]
+    );
+    assert_eq!(
+        values["podDisruptionBudget"]["minAvailable"],
+        pdb["spec"]["minAvailable"]
+    );
+
+    let config = manifest("configmap.yaml");
+    for provider in ["catalog", "pricing", "tax", "geo", "payment", "receipt"] {
+        let key = format!("{}_BASE_URL", provider.to_uppercase());
+        assert_eq!(
+            values["providers"][provider].as_str(),
+            config["data"][key.as_str()].as_str(),
+            "values.providers.{provider} must default to the manifest's {key}"
+        );
+    }
+
+    let migration = values["migration"]["enabled"].as_bool();
+    assert_eq!(migration, Some(true), "run migrations as a hook by default");
+}

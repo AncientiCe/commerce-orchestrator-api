@@ -1,0 +1,11 @@
+Commerce Orchestrator {{ .Values.image.tag | default .Chart.AppVersion }} is installed as {{ include "orchestrator.fullname" . }}.
+
+Check it is up:
+  kubectl -n {{ .Release.Namespace }} port-forward svc/{{ include "orchestrator.fullname" . }} 8080:{{ .Values.service.port }}
+  curl -s localhost:8080/health/ready
+  curl -s localhost:8080/.well-known/ucp
+{{- if .Values.networkPolicy.enabled }}
+
+The NetworkPolicy only admits pods labelled {{ toYaml .Values.networkPolicy.ingressFromPodLabels | trim }}.
+Label your ingress controller or gateway so it can reach the orchestrator.
+{{- end }}

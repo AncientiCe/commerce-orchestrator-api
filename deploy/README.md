@@ -22,6 +22,40 @@ docker run --rm -p 8080:8080 -e ENV=development -e PERSISTENCE_PATH=/tmp/data \
   ghcr.io/ancientice/commerce-orchestrator-api:0.12.0
 ```
 
+## Helm
+
+The chart in [`helm/commerce-orchestrator`](helm/commerce-orchestrator) installs the same resources as the plain manifests below: Deployment, Service, ServiceAccount, ConfigMap, Secret (or your own), HPA, PodDisruptionBudget, NetworkPolicy, an optional ServiceMonitor, and the migration Job as a `pre-upgrade` hook. Its `appVersion` is the release it ships with, and the image defaults to `ghcr.io/ancientice/commerce-orchestrator-api` tagged with that version.
+
+```bash
+helm install orchestrator deploy/helm/commerce-orchestrator \
+  --namespace commerce --create-namespace \
+  --set config.publicBaseUrl=https://orchestrator.example.com \
+  --set providers.catalog=http://catalog-service:8080 \
+  --set providers.pricing=http://pricing-service:8080 \
+  --set providers.tax=http://tax-service:8080 \
+  --set providers.geo=http://geo-service:8080 \
+  --set providers.payment=http://payment-service:8080 \
+  --set providers.receipt=http://receipt-service:8080 \
+  --set existingSecret=orchestrator-api-secret
+```
+
+Keep the values in a file for anything beyond a trial (`helm install ... -f values-prod.yaml`). The main groups:
+
+| Values | What they set |
+|---|---|
+| `image.repository`, `image.tag` | Image to run. An empty tag means the chart's `appVersion`. |
+| `config.publicBaseUrl`, `config.env`, `config.rustLog`, `config.outbox.*` | `PUBLIC_BASE_URL`, `ENV`, `RUST_LOG`, outbox tuning. |
+| `providers.catalog` ... `providers.receipt` | The six required `*_BASE_URL`s. `providers.fulfillment`, `paymentDelegation` and `identityLink` are optional; leave them empty to keep those capabilities unadvertised. |
+| `existingSecret` | Name of a Secret you manage, holding `DATABASE_URL`, `AUTH_BEARER_TOKEN` (or `AUTH_JWT_HS256_SECRET`), `UCP_SIGNING_KEY_ID` and `UCP_SIGNING_KEY`. Recommended for production. |
+| `database.url`, `auth.*`, `signing.*`, `mpp.challengeSecret` | The same values, when you let the chart create the Secret. In production the chart refuses to render without a database URL, auth secret and signing key. |
+| `config.extraEnv`, `extraSecretEnv` | Any other variable from [Environment](#environment), e.g. `MPP_REALM` or `UCP_AGENT_JWKS`. |
+| `replicaCount`, `autoscaling.*`, `podDisruptionBudget.*` | Two replicas, HPA 2 to 10, `minAvailable: 2`, as in the manifests. |
+| `networkPolicy.*` | On by default. Ingress only from pods labelled `orchestrator-client: "true"`; egress to DNS, 80, 443 and 5432. |
+| `serviceMonitor.enabled` | Off by default; needs the Prometheus Operator CRDs. |
+| `migration.enabled` | On by default. |
+
+**Migrations.** On `helm upgrade` the migration Job runs before the new pods roll out, and a failed migration fails the upgrade. On first install there is no hook: the servers migrate on startup under the advisory lock described in [Migrations](#migrations).
+
 ## Kubernetes (shared cluster)
 
 Manifests are split into one resource per file. Apply the whole directory (order is handled by kubectl):

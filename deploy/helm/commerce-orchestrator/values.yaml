@@ -1,0 +1,162 @@
+# Default values for commerce-orchestrator. They mirror deploy/kubernetes/.
+
+image:
+  repository: ghcr.io/ancientice/commerce-orchestrator-api
+  # Empty means the chart's appVersion, the release this chart ships with.
+  tag: ""
+  pullPolicy: IfNotPresent
+
+imagePullSecrets: []
+nameOverride: ""
+fullnameOverride: ""
+
+# All durable state lives in Postgres and the outbox dequeue uses
+# FOR UPDATE SKIP LOCKED, so replicas are safe to run concurrently.
+replicaCount: 2
+
+serviceAccount:
+  create: true
+  # Defaults to the release fullname.
+  name: ""
+  annotations: {}
+
+podAnnotations: {}
+podLabels: {}
+
+# Runtime configuration (rendered into a ConfigMap).
+config:
+  env: production
+  bindAddr: "0.0.0.0:8080"
+  rustLog: info
+  # Public HTTPS base URL advertised in /.well-known/ucp. Required in production.
+  publicBaseUrl: "https://orchestrator.example.com"
+  outbox:
+    intervalMs: 1000
+    batchSize: 50
+    maxAttempts: 8
+    drainTimeoutSecs: 30
+  # Any other non-secret variables, e.g. MPP_REALM, AP2_TRUSTED_ISSUERS,
+  # UCP_PAYMENT_HANDLERS, EMBEDDED_CHECKOUT_URL.
+  extraEnv: {}
+
+# Downstream provider base URLs (no trailing slash). The six required ones
+# must point at your services.
+providers:
+  catalog: "http://catalog-service:8080"
+  pricing: "http://pricing-service:8080"
+  tax: "http://tax-service:8080"
+  geo: "http://geo-service:8080"
+  payment: "http://payment-service:8080"
+  receipt: "http://receipt-service:8080"
+  # Optional. Left empty, the capability stays unadvertised and its endpoint
+  # returns 501 NOT_CONFIGURED.
+  fulfillment: ""
+  paymentDelegation: ""
+  identityLink: ""
+
+# Sensitive values. Either name an existing Secret holding the keys below, or
+# set the values here and the chart creates the Secret.
+existingSecret: ""
+
+database:
+  # Required in production: postgres://user:pass@host:5432/db
+  url: ""
+
+auth:
+  # bearer (AUTH_BEARER_TOKEN) or jwt (AUTH_JWT_HS256_SECRET).
+  mode: bearer
+  bearerToken: ""
+  jwtHs256Secret: ""
+  tenantId: prod
+  callerId: prod
+
+signing:
+  # Required in production: RFC 9421 response and webhook signing.
+  keyId: ""
+  # 32-byte Ed25519 seed (or P-256 scalar with alg ES256), base64url, unpadded.
+  # Generate: openssl rand 32 | basenc --base64url | tr -d '='
+  key: ""
+  alg: ""
+  # Retired keys kept verifiable during rotation, as kid:seed pairs.
+  previousKeys: ""
+
+mpp:
+  # Enables MPP Payment challenges on checkout. Same value on every replica.
+  challengeSecret: ""
+
+# Any other secret variables, e.g. UCP_AGENT_KEYS, UCP_AGENT_JWKS.
+extraSecretEnv: {}
+
+service:
+  type: ClusterIP
+  port: 8080
+  annotations: {}
+
+resources:
+  requests:
+    memory: 64Mi
+    cpu: 50m
+  limits:
+    memory: 256Mi
+    cpu: 500m
+
+podSecurityContext:
+  runAsNonRoot: true
+  runAsUser: 65534
+  runAsGroup: 65534
+  seccompProfile:
+    type: RuntimeDefault
+
+securityContext:
+  allowPrivilegeEscalation: false
+  capabilities:
+    drop:
+      - ALL
+  readOnlyRootFilesystem: true
+
+# Long enough for the outbox processor to drain in-flight deliveries; keep it
+# above config.outbox.drainTimeoutSecs.
+terminationGracePeriodSeconds: 45
+
+nodeSelector: {}
+tolerations: []
+affinity: {}
+
+# Applies pending migrations as a pre-upgrade hook, so a broken migration fails
+# the upgrade once instead of crash-looping every pod. On first install the
+# servers migrate on startup under a Postgres advisory lock.
+migration:
+  enabled: true
+  backoffLimit: 3
+  ttlSecondsAfterFinished: 3600
+
+autoscaling:
+  enabled: true
+  minReplicas: 2
+  maxReplicas: 10
+  targetCPUUtilizationPercentage: 70
+  targetMemoryUtilizationPercentage: 80
+
+podDisruptionBudget:
+  enabled: true
+  minAvailable: 2
+
+networkPolicy:
+  enabled: true
+  # Ingress is allowed only from pods carrying these labels.
+  ingressFromPodLabels:
+    orchestrator-client: "true"
+  # Egress ports for downstream providers and Postgres (DNS is always allowed).
+  egressPorts:
+    - 80
+    - 443
+    - 5432
+
+# Prometheus Operator ServiceMonitor. Needs the monitoring.coreos.com CRDs.
+serviceMonitor:
+  enabled: false
+  # Match your Prometheus instance's serviceMonitorSelector.
+  labels:
+    release: kube-prometheus-stack
+  interval: 30s
+  scrapeTimeout: 10s
