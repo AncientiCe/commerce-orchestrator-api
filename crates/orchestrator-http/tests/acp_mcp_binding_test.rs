@@ -398,7 +398,7 @@ async fn a_session_created_over_mcp_is_readable_over_rest() {
 }
 
 #[tokio::test]
-async fn cancel_is_idempotent_and_takes_an_optional_payload() {
+async fn cancel_takes_an_optional_payload_and_refuses_a_second_cancel() {
     let server = server();
     let created = tool(
         &server,
@@ -410,14 +410,6 @@ async fn cancel_is_idempotent_and_takes_an_optional_payload() {
     let canceled = tool(
         &server,
         "cancel_checkout_session",
-        json!({ "meta": meta(), "id": id }),
-    )
-    .await;
-    assert_acp_valid("CheckoutSession", &canceled);
-    assert_eq!(canceled["status"], "canceled");
-    let again = tool(
-        &server,
-        "cancel_checkout_session",
         json!({
             "meta": meta(),
             "id": id,
@@ -425,7 +417,16 @@ async fn cancel_is_idempotent_and_takes_an_optional_payload() {
         }),
     )
     .await;
-    assert_eq!(again["status"], "canceled");
+    assert_acp_valid("CheckoutSession", &canceled);
+    assert_eq!(canceled["status"], "canceled");
+    // ACP: a canceled session is not cancelable (REST answers 405).
+    let again = tool_error(
+        &server,
+        "cancel_checkout_session",
+        json!({ "meta": meta(), "id": id }),
+    )
+    .await;
+    assert_acp_error(&again, "invalid_request", "session_not_cancelable");
 }
 
 // --- idempotency ------------------------------------------------------------
