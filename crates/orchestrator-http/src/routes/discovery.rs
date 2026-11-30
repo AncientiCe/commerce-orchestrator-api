@@ -33,6 +33,7 @@ pub async fn well_known_ucp(
         identity_linking: state.facade.supports_identity_linking(),
         embedded_checkout: state.embedded_checkout().is_some(),
         payment_handlers: state.payment_handlers.clone(),
+        payment_authentication: state.facade.supports_payment_authentication(),
     };
     let manifest = build_well_known_manifest_with_version(
         &state.discovery_base_url,

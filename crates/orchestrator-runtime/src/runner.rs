@@ -638,6 +638,7 @@ impl Runner {
             AuthorizeOutcome::AuthenticationRequired(authentication)
                 if self.providers.payment.supports_authentication() =>
             {
+                let payment_handler_id = request.payment_intent.payment_handler_id.clone();
                 return self
                     .pause_for_authentication(
                         request,
@@ -645,6 +646,7 @@ impl Runner {
                         checkout_state,
                         idempotency_key,
                         PaymentAuthentication {
+                            payment_handler_id,
                             payment_instrument_id,
                             ..*authentication
                         },

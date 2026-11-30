@@ -125,6 +125,7 @@ impl PaymentProvider for MockPaymentProvider {
                 }),
                 directory_server: Some("visa".to_string()),
                 payment_instrument_id: None,
+                payment_handler_id: None,
             },
         )))
     }

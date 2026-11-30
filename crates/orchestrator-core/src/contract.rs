@@ -303,9 +303,13 @@ pub struct PaymentAuthentication {
     /// Card network directory server: `visa`, `mastercard` or `american_express`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub directory_server: Option<String>,
-    /// Instrument id from the checkout request, echoed on UCP actions.
+    /// Set by the orchestrator, not the provider: the protocol-level payment
+    /// instrument the token came from, which UCP actions point back at.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub payment_instrument_id: Option<String>,
+    /// Set by the orchestrator, not the provider: the checkout's payment handler.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub payment_handler_id: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

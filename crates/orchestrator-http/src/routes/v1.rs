@@ -36,7 +36,7 @@ use orchestrator_api::{
 use orchestrator_core::contract::{
     AddItemPayload, CancelCartPayload, CartCommand, CartId, CartProjection, CheckoutRequest,
     CreateCartPayload, GetCartPayload, PaymentMethodType, RemoveItemPayload,
-    SetFulfillmentSelectionPayload, StartCheckoutPayload, UpdateItemQtyPayload,
+    SetFulfillmentSelectionPayload, StartCheckoutPayload, TransactionResult, UpdateItemQtyPayload,
 };
 use provider_contracts::PaymentDelegationRequest;
 use std::collections::HashSet;
@@ -623,6 +623,10 @@ async fn ucp_get_checkout(
 }
 
 /// UCP Get Checkout, shared by the REST and MCP bindings.
+///
+/// A checkout paused for 3DS2 is how UCP platforms come back after an action
+/// (`action.done`): reading it asks the payment provider for the result and,
+/// once there is one, finishes the checkout before answering.
 pub(crate) async fn run_ucp_get_checkout(
     state: &AppState,
     auth: &AuthContext,
@@ -630,7 +634,46 @@ pub(crate) async fn run_ucp_get_checkout(
 ) -> Result<UcpCartResponseDto, ApiError> {
     let projection = load_ucp_cart(state, auth, id).await?;
     orchestrator_observability::incr("ucp_checkout_get_total");
-    Ok(UcpCartResponseDto::from(projection).into_checkout(&state.payment_handlers))
+    let cart_id = projection.cart_id;
+    let checkout = UcpCartResponseDto::from(projection).into_checkout(&state.payment_handlers);
+    match state
+        .facade
+        .checkout_outcome(&auth.tenant_id, &cart_id)
+        .await?
+    {
+        Some(outcome) => ucp_checkout_with_outcome(state, checkout, &outcome).await,
+        None => Ok(checkout),
+    }
+}
+
+/// A UCP checkout showing a checkout outcome: the pending 3DS2 action, the
+/// placed order, or the payment failure.
+pub(crate) async fn ucp_checkout_with_outcome(
+    state: &AppState,
+    checkout: UcpCartResponseDto,
+    outcome: &TransactionResult,
+) -> Result<UcpCartResponseDto, ApiError> {
+    let permalink = match &outcome.order_id {
+        Some(order_id) => state
+            .facade
+            .get_order(order_id)
+            .await?
+            .map(|order| absolute_url(&state.discovery_base_url, &order.permalink_url)),
+        None => None,
+    };
+    if outcome.authentication.is_some() {
+        orchestrator_observability::incr("ucp_checkout_action_pending_total");
+    }
+    Ok(checkout.with_checkout_outcome(outcome, permalink))
+}
+
+/// `path` made absolute against `base` unless it already is.
+pub(crate) fn absolute_url(base: &str, path: &str) -> String {
+    if path.starts_with("http://") || path.starts_with("https://") {
+        path.to_string()
+    } else {
+        format!("{}{}", base.trim_end_matches('/'), path)
+    }
 }
 
 async fn ucp_update_checkout(
@@ -664,11 +707,12 @@ async fn ucp_complete_checkout(
     Json(req): Json<CheckoutRequestDto>,
 ) -> Result<Json<TransactionResultDto>, ApiError> {
     let cart_id = parse_ucp_cart_id(&id)?;
+    let payment_instrument_id = req.payment_instrument_id.clone();
     let mut request = CheckoutRequest::try_from(req).map_err(ApiError::BadRequest)?;
     request.cart_id = cart_id;
     let result = state
         .facade
-        .execute_checkout_authorized(&auth_ctx, request)
+        .execute_checkout_authorized_for_instrument(&auth_ctx, request, payment_instrument_id)
         .await?;
     orchestrator_observability::incr("ucp_checkout_complete_total");
     Ok(Json(result.into()))

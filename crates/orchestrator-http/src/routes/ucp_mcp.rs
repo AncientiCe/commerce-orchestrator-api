@@ -27,9 +27,7 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use orchestrator_api::AuthContext;
-use orchestrator_core::contract::{
-    CartStatus, CheckoutRequest, CustomerHint, PaymentIntent, TransactionStatus,
-};
+use orchestrator_core::contract::{CartStatus, CheckoutRequest, CustomerHint, PaymentIntent};
 use orchestrator_core::UCP_LATEST_VERSION;
 use orchestrator_mcp::MCP_SUPPORTED_VERSIONS;
 use serde_json::{json, Map, Value};
@@ -37,7 +35,7 @@ use serde_json::{json, Map, Value};
 use super::v1::{
     load_ucp_cart, run_ucp_cancel_cart, run_ucp_cancel_checkout, run_ucp_create_cart,
     run_ucp_create_checkout, run_ucp_get_cart, run_ucp_get_checkout, run_ucp_get_order,
-    run_ucp_update_cart, run_ucp_update_checkout, start_ucp_checkout,
+    run_ucp_update_cart, run_ucp_update_checkout, start_ucp_checkout, ucp_checkout_with_outcome,
 };
 use crate::auth::AuthContextExtractor;
 use crate::dto::{UcpCartRequestDto, UcpCartResponseDto, UcpEnvelopeDto};
@@ -644,7 +642,11 @@ async fn complete_checkout(
     };
     let result = state
         .facade
-        .execute_checkout_authorized(auth, request)
+        .execute_checkout_authorized_for_instrument(
+            auth,
+            request,
+            instrument["id"].as_str().map(str::to_string),
+        )
         .await
         .map_err(ApiError::from)?;
     let order = match &result.order_id {
@@ -668,26 +670,9 @@ async fn complete_checkout(
         });
     }
     orchestrator_observability::incr("ucp_checkout_complete_total");
-    let mut payload =
-        to_value(UcpCartResponseDto::from(projection).into_checkout(&state.payment_handlers));
-    match (result.status, order) {
-        (TransactionStatus::Completed, Some(order)) => {
-            payload["status"] = json!("completed");
-            payload["order"] = json!({
-                "id": order.order_id,
-                "permalink_url": absolute_url(&state.discovery_base_url, &order.permalink_url),
-            });
-        }
-        (status, _) => {
-            payload["messages"] = json!([{
-                "type": "error",
-                "code": "payment_failed",
-                "content": format!("checkout ended {status:?}"),
-                "severity": "recoverable",
-            }]);
-        }
-    }
-    Ok(payload)
+    let checkout = UcpCartResponseDto::from(projection).into_checkout(&state.payment_handlers);
+    let checkout = ucp_checkout_with_outcome(state, checkout, &result).await?;
+    Ok(to_value(checkout))
 }
 
 /// A three-letter ISO 4217 code, upper-cased.
@@ -829,14 +814,6 @@ async fn get_product(state: &AppState, catalog: &Value) -> Result<Value, Failure
         "ucp": catalog_envelope("dev.ucp.shopping.catalog.lookup"),
         "product": ucp_product(item, &currency, None),
     }))
-}
-
-fn absolute_url(base: &str, path: &str) -> String {
-    if path.starts_with("http://") || path.starts_with("https://") {
-        path.to_string()
-    } else {
-        format!("{}{}", base.trim_end_matches('/'), path)
-    }
 }
 
 fn rpc_result(id: Value, result: Value) -> Response {

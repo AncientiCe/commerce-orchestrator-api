@@ -41,6 +41,10 @@ pub struct AdvertisedCapabilities {
     /// belong to the operator's payment providers, so they are configured, not
     /// invented; an empty registry is published as `{}`.
     pub payment_handlers: serde_json::Map<String, serde_json::Value>,
+    /// True when the payment provider runs 3DS2 step-up, so checkouts can carry
+    /// Payment Authentication actions (`dev.ucp.common.payment.authentication`,
+    /// `2026-08-25` only).
+    pub payment_authentication: bool,
 }
 
 impl AdvertisedCapabilities {
@@ -128,7 +132,7 @@ fn latest_profile(base: &str, advertised: &AdvertisedCapabilities) -> WellKnownU
             version: version.to_string(),
             supported_versions: Some(serde_json::Value::Object(supported_versions)),
             services: Some(BTreeMap::from([("dev.ucp.shopping".to_string(), shopping)])),
-            capabilities: Some(core_capabilities(version, advertised, &LATEST_SLUGS)),
+            capabilities: Some(latest_capabilities(version, advertised)),
             payment_handlers: Some(serde_json::Value::Object(
                 advertised.payment_handlers.clone(),
             )),
@@ -387,6 +391,27 @@ fn core_capabilities(
                 slugs.identity_linking,
                 "common/identity_linking.json",
                 None,
+            )],
+        );
+    }
+    capabilities
+}
+
+/// The `2026-08-25` capabilities: the core set plus the extensions that only
+/// exist from that version on.
+fn latest_capabilities(
+    version: &str,
+    advertised: &AdvertisedCapabilities,
+) -> BTreeMap<String, Vec<UcpCapabilityBinding>> {
+    let mut capabilities = core_capabilities(version, advertised, &LATEST_SLUGS);
+    if advertised.payment_authentication {
+        capabilities.insert(
+            "dev.ucp.common.payment.authentication".to_string(),
+            vec![capability(
+                version,
+                "payment/extensions/authentication",
+                "common/payment_authentication.json",
+                Some(vec!["dev.ucp.shopping.checkout".to_string()]),
             )],
         );
     }

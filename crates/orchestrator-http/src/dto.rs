@@ -192,6 +192,10 @@ pub struct CheckoutRequestDto {
     pub location: Option<LocationHintDto>,
     pub payment_intent: PaymentIntentDto,
     pub idempotency_key: String,
+    /// Optional UCP `payment.instruments[].id` the token belongs to. A 3DS2
+    /// step-up action on the checkout points back at it.
+    #[serde(default)]
+    pub payment_instrument_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
@@ -277,6 +281,10 @@ pub struct TransactionResultDto {
     pub audit_trail_id: Option<String>,
     pub payment_state: PaymentStateDto,
     pub order_id: Option<String>,
+    /// Present with status `authentication_required`: the 3DS2 step-up the
+    /// buyer must finish. The checkout resumes when its result is known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub authentication: Option<PaymentAuthenticationDto>,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, ToSchema)]
@@ -287,6 +295,18 @@ pub enum TransactionStatusDto {
     AuthFailed,
     CommitFailed,
     TimedOut,
+    /// Paused for 3DS2 authentication; not a final outcome.
+    AuthenticationRequired,
+}
+
+/// A 3DS2 step-up: the payment provider's hosted surfaces for the buyer.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct PaymentAuthenticationDto {
+    pub authentication_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device_data_collection_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub challenge_url: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
@@ -307,6 +327,7 @@ pub enum PaymentStateDto {
     Refunded,
     Reconciled,
     Failed,
+    AuthenticationPending,
 }
 
 impl From<TransactionResult> for TransactionResultDto {
@@ -319,6 +340,9 @@ impl From<TransactionResult> for TransactionResultDto {
                 TransactionStatus::AuthFailed => TransactionStatusDto::AuthFailed,
                 TransactionStatus::CommitFailed => TransactionStatusDto::CommitFailed,
                 TransactionStatus::TimedOut => TransactionStatusDto::TimedOut,
+                TransactionStatus::AuthenticationRequired => {
+                    TransactionStatusDto::AuthenticationRequired
+                }
                 _ => TransactionStatusDto::Rejected,
             },
             totals_breakdown: TotalsBreakdownDto {
@@ -339,9 +363,15 @@ impl From<TransactionResult> for TransactionResultDto {
                 PaymentState::Refunded => PaymentStateDto::Refunded,
                 PaymentState::Reconciled => PaymentStateDto::Reconciled,
                 PaymentState::Failed => PaymentStateDto::Failed,
+                PaymentState::AuthenticationPending => PaymentStateDto::AuthenticationPending,
                 _ => PaymentStateDto::Failed,
             },
             order_id: r.order_id,
+            authentication: r.authentication.map(|a| PaymentAuthenticationDto {
+                authentication_id: a.authentication_id,
+                device_data_collection_url: a.device_data_collection_url,
+                challenge_url: a.challenge_url,
+            }),
         }
     }
 }
@@ -750,6 +780,150 @@ pub struct UcpCartResponseDto {
     pub links: Option<Vec<UcpLinkDto>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fulfillment: Option<UcpFulfillmentDto>,
+    /// UCP checkout `actions`: outstanding 3DS2 step-up, keyed by action type.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(value_type = Option<Object>)]
+    pub actions: Option<BTreeMap<String, Vec<UcpActionDto>>>,
+    /// UCP checkout `payment`: the instrument an outstanding action refers to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub payment: Option<UcpPaymentDto>,
+    /// UCP checkout `messages[]`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub messages: Option<Vec<UcpCheckoutMessageDto>>,
+    /// UCP checkout `order`, once the checkout completed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub order: Option<UcpOrderRefDto>,
+}
+
+/// One outstanding UCP action instance (Payment Authentication extension).
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct UcpActionDto {
+    pub id: String,
+    pub config: UcpActionConfigDto,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct UcpActionConfigDto {
+    pub payment_instrument_id: String,
+    pub url: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct UcpPaymentDto {
+    pub instruments: Vec<UcpPaymentInstrumentDto>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct UcpPaymentInstrumentDto {
+    pub id: String,
+    pub handler_id: String,
+    #[serde(rename = "type")]
+    pub instrument_type: String,
+    pub selected: bool,
+}
+
+/// A UCP checkout error message.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct UcpCheckoutMessageDto {
+    #[serde(rename = "type")]
+    pub message_type: String,
+    pub code: String,
+    pub content: String,
+    pub severity: String,
+}
+
+/// The order a completed UCP checkout placed.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct UcpOrderRefDto {
+    pub id: String,
+    pub permalink_url: String,
+}
+
+/// UCP action type for 3DS2 device data collection.
+pub const UCP_DEVICE_DATA_COLLECTION_ACTION: &str = "dev.ucp.common.payment.device_data_collection";
+/// UCP action type for a 3DS2 challenge.
+pub const UCP_THREE_DS_CHALLENGE_ACTION: &str = "dev.ucp.common.payment.three_ds_challenge";
+
+impl UcpCartResponseDto {
+    /// Show where a completed or paused checkout stands, per UCP `2026-08-25`:
+    ///
+    /// - paused for 3DS2: `complete_in_progress` with the step-up as `actions`
+    ///   and the instrument they point at under `payment`;
+    /// - completed: `completed` with the `order` (`order_permalink_url` absolute);
+    /// - any other outcome: the cart's own status plus a `payment_failed` error.
+    pub fn with_checkout_outcome(
+        mut self,
+        outcome: &TransactionResult,
+        order_permalink_url: Option<String>,
+    ) -> Self {
+        match (outcome.status, outcome.authentication.as_deref()) {
+            (TransactionStatus::AuthenticationRequired, Some(authentication)) => {
+                let instrument_id = authentication
+                    .payment_instrument_id
+                    .clone()
+                    .unwrap_or_else(|| "instrument_1".to_string());
+                let action = |kind: &str, url: &String| {
+                    (
+                        kind.to_string(),
+                        vec![UcpActionDto {
+                            // Fresh per authentication, so a retried step-up is new work.
+                            id: format!(
+                                "{}-{}",
+                                kind.rsplit('.').next().unwrap_or(kind),
+                                authentication.authentication_id
+                            ),
+                            config: UcpActionConfigDto {
+                                payment_instrument_id: instrument_id.clone(),
+                                url: url.clone(),
+                            },
+                        }],
+                    )
+                };
+                let actions: BTreeMap<_, _> = [
+                    authentication
+                        .device_data_collection_url
+                        .as_ref()
+                        .map(|url| action(UCP_DEVICE_DATA_COLLECTION_ACTION, url)),
+                    authentication
+                        .challenge_url
+                        .as_ref()
+                        .map(|url| action(UCP_THREE_DS_CHALLENGE_ACTION, url)),
+                ]
+                .into_iter()
+                .flatten()
+                .collect();
+                self.status = "complete_in_progress".to_string();
+                self.payment = Some(UcpPaymentDto {
+                    instruments: vec![UcpPaymentInstrumentDto {
+                        id: instrument_id,
+                        handler_id: authentication
+                            .payment_handler_id
+                            .clone()
+                            .unwrap_or_default(),
+                        instrument_type: "card".to_string(),
+                        selected: true,
+                    }],
+                });
+                self.actions = (!actions.is_empty()).then_some(actions);
+            }
+            (TransactionStatus::Completed, _) if outcome.order_id.is_some() => {
+                self.status = "completed".to_string();
+                self.order = outcome.order_id.clone().map(|id| UcpOrderRefDto {
+                    permalink_url: order_permalink_url.unwrap_or_else(|| format!("/orders/{id}")),
+                    id,
+                });
+            }
+            (status, _) => {
+                self.messages = Some(vec![UcpCheckoutMessageDto {
+                    message_type: "error".to_string(),
+                    code: "payment_failed".to_string(),
+                    content: format!("checkout ended {status:?}"),
+                    severity: "recoverable".to_string(),
+                }]);
+            }
+        }
+        self
+    }
 }
 
 /// UCP `link`: a typed URL such as terms of service or a privacy policy.
@@ -849,6 +1023,10 @@ impl From<CartProjection> for UcpCartResponseDto {
             status,
             links: None,
             fulfillment: cart.fulfillment.map(UcpFulfillmentDto::from),
+            actions: None,
+            payment: None,
+            messages: None,
+            order: None,
         }
     }
 }
