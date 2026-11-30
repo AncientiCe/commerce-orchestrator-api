@@ -7,8 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **UCP MCP binding**: UCP platforms that speak MCP can drive checkout, cart and order through `POST /api/v1/ucp/mcp`, which implements UCP `2026-08-25` `services/shopping/mcp.openrpc.json` (`create_checkout`, `get_checkout`, `update_checkout`, `complete_checkout`, `cancel_checkout`, `create_cart`, `get_cart`, `update_cart`, `cancel_cart`, `get_order`). `/.well-known/ucp` lists it as the `mcp` transport of `dev.ucp.shopping`. Tool definitions come from the official OpenRPC file, results validate against the UCP schemas, and the tools share their code with the REST binding. The native MCP server at `/api/v1/mcp/message` is unchanged. Catalog tools are not served yet. See [MCP binding](docs/mcp-binding.md#ucps-mcp-binding).
+
 ### Fixed
 
+- **Cross-tenant cart access returns `TENANT_MISMATCH`**: the facade's tenant check answered `403 AUTHZ_ERROR`, while the docs promise `403 TENANT_MISMATCH` on every surface.
 - **The server starts without a config file**: with no `config.yaml` and no `BIND_ADDR`, `orchestrator-server` failed at startup with `AddrParseError` instead of listening on the documented `0.0.0.0:8080`. Docker and the Kubernetes manifests set `BIND_ADDR`, so only local runs were affected.
 - **`cargo run -p happy_path` completes again**: the example created its cart under one tenant and checked out under another, which tenant isolation rejects with `CartTenantMismatch`. A test now runs the example on every `cargo test`.
 - **Quick-start commands**: the README and plug-and-deploy guide used `cargo run -p orchestrator-server`, which names a binary rather than a package. The command is `cargo run -p orchestrator-http --bin orchestrator-server`.

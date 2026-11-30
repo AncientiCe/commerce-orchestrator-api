@@ -12,7 +12,7 @@ Everything on this page runs through the same `OrchestratorFacade` as the REST a
 
 | Property | Value |
 |---|---|
-| Endpoint | `POST /api/v1/mcp/message` (advertised as `orchestrator.mcp_endpoint` in `/.well-known/ucp`; this is the orchestrator's own tool server, not UCP's MCP binding) |
+| Endpoint | `POST /api/v1/mcp/message` (advertised as `orchestrator.mcp_endpoint` in `/.well-known/ucp`; this is the orchestrator's own tool server. UCP's MCP binding is at `/api/v1/ucp/mcp`, see [below](#ucps-mcp-binding)) |
 | Payload | JSON-RPC 2.0 request object (`jsonrpc`, `id`, `method`, `params`) |
 | Auth | Same as every other API route: `Authorization: Bearer <token>` |
 | Version header | `MCP-Protocol-Version` |
@@ -180,6 +180,145 @@ Transport-level problems (a missing or invalid bearer token, a missing or stale 
 ## Observability
 
 Every message records `orchestrator_operation_calls_total{operation="mcp_tool_call"}` and the matching latency histogram, split by `success`/`error`, plus a per-tool counter and a counter for the negotiated protocol version. Unsupported version requests increment `mcp_version_unsupported_total`.
+
+## UCP's MCP binding
+
+UCP defines its own MCP transport for the shopping service ([`services/shopping/mcp.openrpc.json`](https://ucp.dev/2026-08-25/services/shopping/mcp.openrpc.json)). The orchestrator serves it on a separate endpoint:
+
+```
+POST /api/v1/ucp/mcp
+```
+
+It is separate because both servers define `create_cart`, `get_cart` and `get_order` with different arguments. A UCP platform finds it in `/.well-known/ucp`:
+
+```json
+"dev.ucp.shopping": [
+  { "version": "2026-08-25", "transport": "rest", "endpoint": "https://orchestrator.example.com/api/v1/ucp", ... },
+  {
+    "version": "2026-08-25",
+    "spec": "https://ucp.dev/2026-08-25/specification/overview",
+    "transport": "mcp",
+    "schema": "https://ucp.dev/2026-08-25/services/shopping/mcp.openrpc.json",
+    "endpoint": "https://orchestrator.example.com/api/v1/ucp/mcp"
+  }
+]
+```
+
+Tools run the same code as the UCP REST binding (`/api/v1/ucp/*`), so a checkout created over MCP can be read over REST and vice versa. Auth, tenancy and RFC 9421 signatures work as on every other `/api/v1` route.
+
+```mermaid
+sequenceDiagram
+  participant Agent as UCP platform (MCP client)
+  participant MCP as POST /api/v1/ucp/mcp
+  participant Core as run_ucp_* (shared with REST)
+  participant Facade as OrchestratorFacade
+  Agent->>MCP: tools/call create_checkout {meta, checkout}
+  MCP->>MCP: meta.ucp-agent.profile is a URL?
+  MCP->>Core: run_ucp_create_checkout
+  Core->>Facade: create cart, add lines, start checkout
+  Facade-->>Core: projection
+  Core-->>MCP: UCP checkout
+  MCP-->>Agent: result {structuredContent: checkout, content: [text]}
+  Agent->>MCP: tools/call complete_checkout {meta + idempotency-key, id, checkout.payment}
+  MCP->>Facade: execute_checkout (key = idempotency-key)
+  Facade-->>MCP: transaction + order
+  MCP-->>Agent: checkout {status: completed, order {id, permalink_url}}
+```
+
+### Tools
+
+`tools/list` is generated from the official OpenRPC file: each tool's `inputSchema` is the method's params (with the `meta` schema inlined) and its `outputSchema` is the method's result schema.
+
+| Tool | Arguments | Result |
+|---|---|---|
+| `create_checkout` | `meta`, `checkout` (`currency`, `line_items[]`; plus the orchestrator's `merchant_id`) | Checkout (`ready_for_complete` when it has lines) |
+| `get_checkout` | `meta`, `id` | Checkout |
+| `update_checkout` | `meta`, `id`, `checkout` (full replacement of `line_items[]`; lines keep their `id`) | Checkout |
+| `complete_checkout` | `meta` with `idempotency-key`, `id`, `checkout.payment.instruments[0]` (`handler_id`, `credential.token`), optional `checkout.buyer` | Checkout with `status: completed` and `order { id, permalink_url }` |
+| `cancel_checkout` | `meta` with `idempotency-key`, `id` | Checkout with `status: canceled` |
+| `create_cart` | `meta`, `cart` (`currency`, `line_items[]`; plus `merchant_id`) | Cart |
+| `get_cart` | `meta`, `id` | Cart |
+| `update_cart` | `meta`, `id`, `cart` | Cart |
+| `cancel_cart` | `meta` with `idempotency-key`, `id` | Cart with `status: canceled` |
+| `get_order` | `meta`, `id` | Order |
+
+The catalog tools (`search_catalog`, `lookup_catalog`, `get_product`) are not served yet; use the REST catalog binding.
+
+Every request carries `meta`:
+
+```json
+{
+  "jsonrpc": "2.0",
+  "id": 1,
+  "method": "tools/call",
+  "params": {
+    "name": "complete_checkout",
+    "arguments": {
+      "meta": {
+        "ucp-agent": { "profile": "https://platform.example/profiles/shopping-agent.json" },
+        "idempotency-key": "550e8400-e29b-41d4-a716-446655440000"
+      },
+      "id": "6d1f3c6e-8a5e-4a43-9a43-6a1d3f1f2b10",
+      "checkout": {
+        "payment": {
+          "instruments": [{
+            "id": "pi_1", "handler_id": "card", "type": "card",
+            "credential": { "type": "token", "token": "tok_visa" }
+          }]
+        }
+      }
+    }
+  }
+}
+```
+
+The platform profile URL is checked for shape only; it is not fetched, and capabilities are not negotiated against it yet.
+
+### Results
+
+A result holds the UCP payload twice: as `structuredContent`, and serialized as `content[0].text` for clients without structured content.
+
+```json
+{
+  "jsonrpc": "2.0",
+  "id": 1,
+  "result": {
+    "structuredContent": { "ucp": { "version": "2026-08-25", ... }, "id": "...", "status": "completed", "order": { ... } },
+    "content": [{ "type": "text", "text": "{\"ucp\":{...},...}" }]
+  }
+}
+```
+
+### Idempotency
+
+`complete_checkout`, `cancel_checkout` and `cancel_cart` require `meta["idempotency-key"]`, a UUID.
+
+- Retrying `complete_checkout` with the same key returns the first outcome; the payment is not taken twice.
+- Using a key already spent on another checkout is a conflict: HTTP `409`, `-32000`.
+- Cancelling something already canceled returns it unchanged.
+
+### Errors
+
+| Situation | Response |
+|---|---|
+| Unknown checkout, cart or order | Result; `structuredContent` is a UCP error response: `ucp.status: error`, `messages[0].code: not_found`, `severity: unrecoverable` |
+| Validation or payment failure | Result with a UCP error response, `severity: recoverable` (`payment_failed`, `validation_error`, ...) |
+| `meta["ucp-agent"].profile` missing or not a URL | HTTP `400`, `-32001`, `data.code: invalid_profile_url` |
+| Missing argument, missing or non-UUID idempotency key, unknown tool | `-32602` |
+| No or invalid bearer token | HTTP `401`, `-32000` |
+| Another tenant's cart, checkout or order | HTTP `403`, `-32000`, `data.code: TENANT_MISMATCH` (`FORBIDDEN` for orders) |
+| Idempotency key reused for another checkout | HTTP `409`, `-32000`, `data.code: IDEMPOTENCY_CONFLICT` |
+| Server or provider fault | HTTP `5xx`, `-32603` |
+| Unknown method | `-32601` |
+| Unsupported `MCP-Protocol-Version` header | HTTP `400`, `-32600`, `data.supported` |
+
+### Lifecycle
+
+`initialize` answers with the requested `protocolVersion` when it is one of `2026-07-28`, `2025-11-25`, `2024-11-05` (else `2025-11-25`); `ping`, `server/discover`, `tools/list` and `tools/call` work without it. Notifications such as `notifications/initialized` get HTTP `202` with no body. Responses are single JSON bodies; there is no SSE stream.
+
+### Metrics
+
+Each tool call records `orchestrator_operation_calls_total` and `orchestrator_operation_latency_seconds` with `operation="ucp_mcp_<tool>"` and `status` set to `success` or the error kind (`not_found`, `tenant_mismatch`, `invalid_params`, `invalid_profile_url`, `idempotency_conflict`, ...). Counters `ucp_mcp_tools_list_total`, `ucp_mcp_initialize_total`, `ucp_mcp_idempotency_conflict_total`, `ucp_mcp_parse_error_total` and `ucp_mcp_version_unsupported_total` cover the rest. Tool calls also increment the same `ucp_cart_*` / `ucp_checkout_*` / `ucp_order_*` counters as the REST binding.
 
 ## Relationship to ACP's MCP binding
 

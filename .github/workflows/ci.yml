@@ -28,13 +28,14 @@ jobs:
       - name: Tests
         run: cargo test --workspace
 
-      - name: Conformance (discovery, REST binding, signatures, A2A, AP2, MPP)
+      - name: Conformance (discovery, REST and MCP bindings, signatures, A2A, AP2, MPP)
         run: |
           cargo test -p orchestrator-http --test discovery_test
           cargo test -p orchestrator-http --test ucp_profile_schema_test
           cargo test -p orchestrator-http --test ucp_fulfillment_schema_test
           cargo test -p orchestrator-http --test ucp_response_schema_test
           cargo test -p orchestrator-http --test ucp_rest_binding_test
+          cargo test -p orchestrator-http --test ucp_mcp_binding_test
           cargo test -p orchestrator-http --test ucp_signature_test
           cargo test -p orchestrator-api --test ucp_signing
           cargo test -p orchestrator-api --test signed_webhooks

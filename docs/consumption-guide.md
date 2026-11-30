@@ -91,7 +91,7 @@ Codes follow the UCP signatures specification:
 
 | Method | Path | Description |
 |--------|------|-------------|
-| `GET` | `/.well-known/ucp` | UCP `2026-08-25` business profile: `ucp.services`, `ucp.capabilities`, `ucp.payment_handlers`, the `keys[]` JWK Set, and an `orchestrator` member with the MCP endpoint, ACP discovery URL, neighbouring protocol versions and feature flags. `ucp.supported_versions` links `?ucp_version=2026-04-08` (previous shape) and the `2026-01-23` / `2026-01-11` legacy manifests. Cached `public, max-age=300`. No auth required. |
+| `GET` | `/.well-known/ucp` | UCP `2026-08-25` business profile: `ucp.services` (`rest`, `mcp` and, when configured, `embedded` transports for `dev.ucp.shopping`), `ucp.capabilities`, `ucp.payment_handlers`, the `keys[]` JWK Set, and an `orchestrator` member with the MCP endpoint, ACP discovery URL, neighbouring protocol versions and feature flags. `ucp.supported_versions` links `?ucp_version=2026-04-08` (previous shape) and the `2026-01-23` / `2026-01-11` legacy manifests. Cached `public, max-age=300`. No auth required. |
 | `GET` | `/.well-known/acp.json` | ACP discovery document: `protocol` (name/version/supported_versions), `api_base_url`, `transports`, and `capabilities.services` (`checkout`, `carts`, `delegate_payment`). No auth required. |
 
 ### Cart and checkout
@@ -300,6 +300,10 @@ sequenceDiagram
     Orchestrator-->>Agent: 422 AMOUNT_MISMATCH (idempotency key released)
   end
 ```
+
+### UCP MCP binding (POST /api/v1/ucp/mcp)
+
+UCP platforms that use MCP (UCP's `services/shopping/mcp.openrpc.json`) call the checkout, cart and order operations as MCP tools at `POST /api/v1/ucp/mcp`, listed in `/.well-known/ucp` as the `mcp` transport of `dev.ucp.shopping`. The tools run the same code as the REST binding and return the same UCP bodies, in `result.structuredContent`. Each call carries `arguments.meta["ucp-agent"].profile`; `complete_checkout`, `cancel_checkout` and `cancel_cart` also need a UUID `meta["idempotency-key"]`. See [MCP binding](mcp-binding.md#ucps-mcp-binding) for tools, errors and metrics.
 
 ### UCP response bodies
 
