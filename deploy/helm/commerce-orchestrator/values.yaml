@@ -36,7 +36,10 @@ config:
     maxAttempts: 8
     drainTimeoutSecs: 30
   # Any other non-secret variables, e.g. MPP_REALM, AP2_TRUSTED_ISSUERS,
-  # UCP_PAYMENT_HANDLERS, EMBEDDED_CHECKOUT_URL.
+  # UCP_PAYMENT_HANDLERS, EMBEDDED_CHECKOUT_URL, and for standard UCP agents
+  # (which send no merchant or currency):
+  #   UCP_DEFAULT_MERCHANT_ID: "shop-main"
+  #   UCP_CATALOG_CURRENCY: "USD"
   extraEnv: {}
 
 # Downstream provider base URLs (no trailing slash). The six required ones
