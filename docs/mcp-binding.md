@@ -384,7 +384,7 @@ POST /api/v1/acp/mcp
 
 It is separate from the native and UCP servers because ACP has its own error model (every ACP error is `-32000` with the ACP `Error` object in `data`) and an ACP agent should see exactly the five ACP tools. ACP passes the endpoint URL out of band: `/.well-known/acp.json` lists `"transports": ["rest", "mcp"]` but carries no URL, so give agents `https://<host>/api/v1/acp/mcp`.
 
-The tools run the same `run_acp_*` code as the ACP REST binding (`/api/v1/acp/checkout_sessions`), so a session created over MCP can be read over REST. Auth, tenancy, RFC 9421 signatures and the [Streamable HTTP rules](#streamable-http-rules) work as on every other MCP endpoint.
+The tools run the same `run_acp_*` code as the ACP REST binding (`/api/v1/acp/checkout_sessions`, which takes the same `2026-04-17` bodies), so a session created over MCP can be read over REST. Auth, tenancy, RFC 9421 signatures and the [Streamable HTTP rules](#streamable-http-rules) work as on every other MCP endpoint.
 
 ```mermaid
 sequenceDiagram
@@ -465,7 +465,7 @@ Without the two MCP members the result validates against ACP's `CheckoutSession`
 - `complete_checkout_session` replays its first outcome for the same `meta.idempotency_key`; the payment is not taken twice.
 - Without a key the session itself is the key (a session can be paid for once), so a retried complete still replays.
 - A key already spent on another session is `invalid_request` / `idempotency_conflict`.
-- Cancelling a canceled session returns it unchanged.
+- Cancelling a canceled session is `invalid_request` / `session_not_cancelable` (REST answers `405`).
 
 ### Errors
 
@@ -476,6 +476,7 @@ Without the two MCP members the result validates against ACP's `CheckoutSession`
 | Missing or unsupported `meta.api_version` | `-32000`, `invalid_request`, `missing_api_version` / `unsupported_api_version` with `data.supported_versions` |
 | No merchant | `-32000`, `invalid_request`, `merchant_required` |
 | Another tenant's session | `-32000`, `invalid_request`, `forbidden` |
+| Session already canceled | `-32000`, `invalid_request`, `session_not_cancelable` |
 | Idempotency key spent on another session | `-32000`, `invalid_request`, `idempotency_conflict` |
 | Declined payment | `-32000`, `processing_error`, `payment_declined` |
 | Provider unavailable / server fault | `-32000`, `service_unavailable` / `processing_error` |

@@ -113,15 +113,15 @@ Codes follow the UCP signatures specification:
 | `POST` | `/api/v1/ucp/checkout/:id/fulfillment` | UCP fulfillment extension for a checkout session; same request/response shape as the cart fulfillment endpoint. |
 | `GET` | `/api/v1/ucp/payment-handlers` | List configured payment handlers. |
 | `GET` | `/api/v1/ucp/payment-handlers/:id` | Get a payment handler by id. |
-| `POST` | `/api/v1/acp/checkout_sessions` | ACP create checkout session. Requires `API-Version: 2026-04-17` and `Idempotency-Key`. |
+| `POST` | `/api/v1/acp/checkout_sessions` | ACP create checkout session: `CheckoutSessionCreateRequest` in, `201` `CheckoutSession` out. Requires `API-Version: 2026-04-17` and `Idempotency-Key`. See [ACP REST bodies](#acp-rest-bodies-2026-04-17). |
 | `GET` | `/api/v1/acp/checkout_sessions/:id` | ACP get checkout session. |
-| `PUT` | `/api/v1/acp/checkout_sessions/:id` | ACP update checkout session lines. |
-| `POST` | `/api/v1/acp/checkout_sessions/:id/complete` | ACP complete session (checkout execute). Requires `Idempotency-Key`. |
-| `POST` | `/api/v1/acp/checkout_sessions/:id/cancel` | ACP cancel session. Requires `Idempotency-Key`. |
+| `POST` | `/api/v1/acp/checkout_sessions/:id` | ACP update checkout session (`CheckoutSessionUpdateRequest`; `line_items` replace the items). Requires `Idempotency-Key`. `PUT` is accepted too. |
+| `POST` | `/api/v1/acp/checkout_sessions/:id/complete` | ACP complete session: `CheckoutSessionCompleteRequest` in, `CheckoutSessionWithOrder` out. Requires `Idempotency-Key`. |
+| `POST` | `/api/v1/acp/checkout_sessions/:id/cancel` | ACP cancel session, optional `CancelSessionRequest` body; `405` if already canceled. Requires `Idempotency-Key`. |
 | `POST` | `/api/v1/acp/delegate_payment` | ACP delegate payment token exchange, performed by the configured PSP. Requires `Idempotency-Key`. Returns `501 NOT_CONFIGURED` when no delegation adapter is configured. |
-| `POST` | `/api/v1/acp/carts` | ACP Cart capability: create a pre-checkout cart. Requires `API-Version: 2026-04-17` and `Idempotency-Key`. |
-| `GET` | `/api/v1/acp/carts/:id` | ACP get cart. |
-| `PUT` | `/api/v1/acp/carts/:id` | ACP update cart lines. |
+| `POST` | `/api/v1/acp/carts` | ACP Cart capability: `CartCreateRequest` in, `201` `Cart` out, priced in `UCP_CATALOG_CURRENCY`. Requires `API-Version: 2026-04-17` and `Idempotency-Key`. |
+| `GET` | `/api/v1/acp/carts/:id` | ACP get cart; a canceled cart is `404 not_found`. |
+| `PUT` | `/api/v1/acp/carts/:id` | ACP replace cart contents (`CartUpdateRequest`). Requires `Idempotency-Key`. |
 | `POST` | `/api/v1/acp/carts/:id/cancel` | ACP cancel cart. Requires `Idempotency-Key`. |
 | `POST` | `/api/v1/checkout/execute` | Execute checkout for a cart. Body: `CheckoutRequestDto`. Requires auth in production. |
 | `POST` | `/api/v1/a2a/message:send` | A2A 1.0 `SendMessage` (HTTP+JSON binding, `A2A-Version: 1.0` required). See [A2A 1.0](#a2a-10-agent-card-and-sendmessage). |
@@ -212,7 +212,7 @@ decides what a code is worth; the orchestrator never invents a discount.
 A provider that does not implement `resolve_discounts` grants nothing, so codes
 are accepted and recorded but change no money. UCP cart responses carry
 `discount_minor` plus a `discounts` array, and advertise `dev.ucp.shopping.discount`
-when at least one discount applies; ACP session totals carry `discount_minor`.
+when at least one discount applies; ACP session and cart `totals[]` carry a `discount` entry.
 
 ### Checkout execute (POST /api/v1/checkout/execute)
 
@@ -300,6 +300,26 @@ sequenceDiagram
     Orchestrator-->>Agent: 422 AMOUNT_MISMATCH (idempotency key released)
   end
 ```
+
+### ACP REST bodies (2026-04-17)
+
+`/api/v1/acp/checkout_sessions` and `/api/v1/acp/carts` take and return the ACP `2026-04-17` bodies exactly; requests are validated against the official ACP JSON Schema and anything outside it (including the orchestrator's earlier `merchant_id`, `tenant_id` and `amount_minor` fields) is `400 invalid_payload`. The same code serves the [ACP MCP binding](#acp-mcp-binding-post-apiv1acpmcp).
+
+```json
+POST /api/v1/acp/checkout_sessions
+API-Version: 2026-04-17
+Idempotency-Key: 7f3c...
+
+{ "currency": "usd", "line_items": [{ "id": "demo-tee" }, { "id": "demo-tee" }], "capabilities": {} }
+```
+
+- **Items.** ACP items carry no quantity: each `line_items[]` entry is one unit, so the example is one line with `quantity: 2`.
+- **Merchant and tenant.** ACP bodies name neither: the session belongs to the authenticated caller's tenant and to `UCP_DEFAULT_MERCHANT_ID` (`400 merchant_required` when unset).
+- **Responses.** A `CheckoutSession` with `protocol.version`, `capabilities`, `status` (`ready_for_payment` with items, `not_ready_for_payment` without, `canceled`), `line_items[]` (`item.id`, `quantity`, `unit_amount`, `totals[]`), `totals[]` (`subtotal`, `discount`, `fulfillment`, `tax`, `total`), `fulfillment_options`, `messages` and `links`.
+- **Complete.** Send `payment_data.handler_id` and `payment_data.instrument.credential.token`, optional `buyer`. The amount is the session's total, the idempotency key is the `Idempotency-Key` header, and the answer is `CheckoutSessionWithOrder` (`status: completed`, `order { id, checkout_session_id, permalink_url }`). The same key replays the same order; a key spent on another session is `422 idempotency_conflict`.
+- **Carts.** `CartCreateRequest` / `CartUpdateRequest` hold `line_items` (and optional `buyer`); a `Cart` has `id`, `currency` (`UCP_CATALOG_CURRENCY`; `400 currency_required` when unset), `line_items` and `totals`. A canceled cart is gone (`404`), since ACP carts have no status.
+- **Errors.** Every failure is an ACP `Error`: `{ "type": "invalid_request", "code": "session_not_found", "message": "...", "param": "$.id" }`. Codes: `missing_api_version` / `unsupported_api_version` (with `supported_versions`), `idempotency_key_required`, `invalid_json`, `invalid_payload` (with a JSONPath `param`), `merchant_required`, `currency_required`, `session_not_found` / `not_found` (`404`), `forbidden` (`403`, another tenant's session), `session_not_cancelable` (`405`), `idempotency_conflict` (`422`), `payment_declined` (`402`, `processing_error`), `unsupported_payment_method`.
+- **Headers.** The `Idempotency-Key` is echoed on success.
 
 ### MCP transport rules (all MCP endpoints)
 
@@ -440,9 +460,9 @@ Failed requests return JSON:
 { "error": "<message>", "code": "<CODE>" }
 ```
 
-Common codes: `BAD_REQUEST`, `UNAUTHORIZED`, `FORBIDDEN`, `NOT_FOUND`, `VALIDATION_ERROR`, `IDEMPOTENCY_CONFLICT`, `PAYMENT_ERROR`, `AMOUNT_MISMATCH`, `TENANT_MISMATCH` (`403`, the cart or resource belongs to another tenant), `GEO_BLOCKED` (`403`, your geo provider refused the cart's destination), `MERCHANT_REQUIRED` (`400`, a UCP cart or checkout named no `merchant_id` and `UCP_DEFAULT_MERCHANT_ID` is unset), `STORE_ERROR`, `RUNNER_ERROR`, `NOT_CONFIGURED` (`501`, the deployment does not offer that capability), `PAYMENT_DELEGATION_ERROR` (`502`, the PSP failed). Use the HTTP status code (4xx/5xx) and `code` for handling.
+Common codes: `BAD_REQUEST`, `UNAUTHORIZED`, `FORBIDDEN`, `NOT_FOUND`, `VALIDATION_ERROR`, `IDEMPOTENCY_CONFLICT`, `PAYMENT_ERROR`, `AMOUNT_MISMATCH`, `TENANT_MISMATCH` (`403`, the cart or resource belongs to another tenant), `GEO_BLOCKED` (`403`, your geo provider refused the cart's destination), `MERCHANT_REQUIRED` (`400`, a UCP cart or checkout named no `merchant_id` and `UCP_DEFAULT_MERCHANT_ID` is unset; ACP answers `merchant_required`), `STORE_ERROR`, `RUNNER_ERROR`, `NOT_CONFIGURED` (`501`, the deployment does not offer that capability), `PAYMENT_DELEGATION_ERROR` (`502`, the PSP failed). Use the HTTP status code (4xx/5xx) and `code` for handling.
 
-ACP-specific: every mutating ACP POST route (`checkout_sessions` create/complete/cancel, `delegate_payment`, `carts` create/cancel) requires a non-empty `Idempotency-Key` header; a missing or blank header returns `400` with `code: idempotency_key_required`.
+ACP-specific: ACP checkout session and cart routes answer with ACP `Error` bodies instead (see [ACP REST bodies](#acp-rest-bodies-2026-04-17)). Every mutating ACP route (`checkout_sessions` create/update/complete/cancel, `delegate_payment`, `carts` create/update/cancel) requires a non-empty `Idempotency-Key` header; a missing or blank header returns `400` with `code: idempotency_key_required`.
 
 ---
 
@@ -466,7 +486,7 @@ The orchestrator is a middleware API layer. Operators configure where each downs
 | `RECEIPT_BASE_URL` | Receipt service base URL. |
 | `UCP_SIGNING_KEY_ID`, `UCP_SIGNING_KEY` | Signing material (Ed25519 seed, or P-256 scalar with `UCP_SIGNING_KEY_ALG=ES256`); production will not start without them. |
 
-Optional: `AUTH_TENANT_ID`, `AUTH_CALLER_ID` (default `prod` for static mode), `AP2_TRUSTED_ISSUERS` (comma-separated allowlist for strict AP2 issuer checks and JWT issuer checks), `UCP_SIGNING_KEY_ALG`, `UCP_SIGNING_PREVIOUS_KEYS`, `UCP_AGENT_KEYS`, `UCP_AGENT_JWKS`, and `UCP_PAYMENT_HANDLERS` (see [Message signing](#message-signing-ucp-rfc-9421)), `FULFILLMENT_BASE_URL`, `PAYMENT_DELEGATION_BASE_URL`, `IDENTITY_LINK_BASE_URL`, `EMBEDDED_CHECKOUT_URL`, `UCP_DEFAULT_MERCHANT_ID` (merchant for UCP carts and checkouts whose body has no `merchant_id`, and for ACP MCP sessions without `meta.merchant_id`; a request value wins) `UCP_CATALOG_CURRENCY` (ISO 4217 currency for UCP catalog prices when the request has no `context.currency`) and `MCP_ALLOWED_ORIGINS` (comma-separated browser origins, or `*`, allowed to call the MCP endpoints; unset, any request with an `Origin` header is refused with `403`). Capabilities backed by an optional service are advertised only when that service is configured; the endpoint returns `501` with `code: NOT_CONFIGURED` otherwise. Config can be loaded from a file (`CONFIG_FILE` or `config.yaml`) with env overrides.
+Optional: `AUTH_TENANT_ID`, `AUTH_CALLER_ID` (default `prod` for static mode), `AP2_TRUSTED_ISSUERS` (comma-separated allowlist for strict AP2 issuer checks and JWT issuer checks), `UCP_SIGNING_KEY_ALG`, `UCP_SIGNING_PREVIOUS_KEYS`, `UCP_AGENT_KEYS`, `UCP_AGENT_JWKS`, and `UCP_PAYMENT_HANDLERS` (see [Message signing](#message-signing-ucp-rfc-9421)), `FULFILLMENT_BASE_URL`, `PAYMENT_DELEGATION_BASE_URL`, `IDENTITY_LINK_BASE_URL`, `EMBEDDED_CHECKOUT_URL`, `UCP_DEFAULT_MERCHANT_ID` (the default merchant for every protocol whose payloads carry none: UCP carts and checkouts without a `merchant_id`, and ACP checkout sessions and carts, REST and MCP; a request value wins), `UCP_CATALOG_CURRENCY` (ISO 4217 currency for UCP catalog prices when the request has no `context.currency`, and for ACP carts) and `MCP_ALLOWED_ORIGINS` (comma-separated browser origins, or `*`, allowed to call the MCP endpoints; unset, any request with an `Origin` header is refused with `403`). Capabilities backed by an optional service are advertised only when that service is configured; the endpoint returns `501` with `code: NOT_CONFIGURED` otherwise. Config can be loaded from a file (`CONFIG_FILE` or `config.yaml`) with env overrides.
 
 AP2 note: this release aligns with AP2 **0.2** (closed mandates plus optional open/HNP mandates with amount and currency constraints). Strict mode remains fail-closed.
 

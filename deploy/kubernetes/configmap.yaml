@@ -26,8 +26,10 @@ data:
   # EMBEDDED_CHECKOUT_URL: "https://shop.example.com/checkout/embedded"
   # MPP_REALM: "shop.example.com"  # defaults to the PUBLIC_BASE_URL host
   # MPP_CHALLENGE_TTL_SECS: "300"
-  # Standard UCP agents send no merchant or currency: the merchant for UCP carts
-  # and checkouts (REST and MCP), and the currency for UCP catalog prices.
+  # Standard UCP and ACP agents send no merchant: UCP_DEFAULT_MERCHANT_ID is the
+  # default merchant for every protocol whose payloads carry none (UCP carts and
+  # checkouts, ACP checkout sessions and carts, REST and MCP).
+  # UCP_CATALOG_CURRENCY prices UCP catalog results and ACP carts.
   # UCP_DEFAULT_MERCHANT_ID: "shop-main"
   # UCP_CATALOG_CURRENCY: "USD"
   # Browser origins allowed to call the MCP endpoints (server-side agents send

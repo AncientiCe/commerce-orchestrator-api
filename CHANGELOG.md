@@ -39,6 +39,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Breaking: ACP REST checkout sessions and carts use the ACP `2026-04-17` bodies.** `/api/v1/acp/checkout_sessions` and `/api/v1/acp/carts` now accept and return exactly the shapes of ACP `2026-04-17` (validated against the official schemas), through the same code as the ACP MCP binding, and answer errors with ACP `Error` bodies. Delegate payment is unchanged. See [ACP REST bodies](docs/consumption-guide.md#acp-rest-bodies-2026-04-17).
+
+  **Upgrading** ACP REST clients:
+  - Create session: drop `merchant_id` (the deployment's `UCP_DEFAULT_MERCHANT_ID` is used); send `line_items` as `[{ "id": "<item>" }]`, one entry per unit, instead of `{ "item": { "id" }, "quantity" }`; send `capabilities` (`{}` is fine). The answer is `201`, not `200`.
+  - Update session: `POST /checkout_sessions/{id}` (`PUT` still works) with an `Idempotency-Key`; `line_items` as above replace the items.
+  - Complete session: drop `tenant_id` (taken from authentication), `merchant_id`, `idempotency_key` (use the `Idempotency-Key` header) and `payment_data.amount_minor` (the session total is charged); send `payment_data.handler_id` and `payment_data.instrument` `{ "type", "credential": { "type", "token" } }` instead of `payment_data.token` / `payment_handler_id`. `payment_method_type`, `ap2_consent_proof` and `mpp_*` are no longer accepted. The answer is the `CheckoutSessionWithOrder` (`status: completed`, `order`), not a transaction result.
+  - Session responses: `api_version` becomes `protocol.version`; `totals` is an array of `{ type, display_text, amount }` (`subtotal_minor`, `tax_minor`, `discount_minor`, `total_minor` are gone); `line_items[]` carry `item.id` (was `item_id`) and `totals[]`; `capabilities`, `fulfillment_options`, `messages` and `links` are added; `status` `open` becomes `ready_for_payment` / `not_ready_for_payment`.
+  - Cancel session: a second cancel is `405 session_not_cancelable`.
+  - Carts: drop `merchant_id` and `currency` (carts are priced in `UCP_CATALOG_CURRENCY`); `line_items` as above; `PUT` needs an `Idempotency-Key`; create answers `201`; responses lose `status` and `api_version` and gain array `totals`; a canceled cart is `404`.
+  - Errors: `{ "type", "code", "message", "param" }` instead of `{ "error", "code" }`; for example `NOT_FOUND` becomes `404 session_not_found`, `TENANT_MISMATCH` becomes `403 forbidden`, `IDEMPOTENCY_CONFLICT` becomes `422 idempotency_conflict`.
 - **Install docs and manifests use the published image.** The Kubernetes Deployment and migration Job, `README.md`, `deploy/README.md` and the plug-and-deploy guide reference `ghcr.io/ancientice/commerce-orchestrator-api` instead of a placeholder registry. A test keeps every pinned tag, the chart's `appVersion` and `server.json` on the workspace version.
 - **CI** builds and smoke-tests the image on both `amd64` and `arm64`, lints and renders the Helm chart, and runs `actionlint` over the workflows.
 - **README rewritten** for first-time readers: what the orchestrator is for, an architecture diagram, a protocol support table with versions, and a quick start that runs end to end. The full endpoint list stays in the consumption guide; the repository layout moved to `CONTRIBUTING.md`.
