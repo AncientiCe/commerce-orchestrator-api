@@ -1,0 +1,95 @@
+# Docs site: build docs/ as an mdBook, check every link in the output, and
+# publish it to GitHub Pages from main.
+#
+# Pull requests that touch the docs run the build and the link check only, so a
+# broken build or a dead link fails before merge. Deploying needs the repository
+# setting Settings > Pages > Source: GitHub Actions.
+name: Docs site
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "docs/**"
+      - "README.md"
+      - ".github/workflows/pages.yml"
+  pull_request:
+    paths:
+      - "docs/**"
+      - "README.md"
+      - ".github/workflows/pages.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# One deployment at a time; a newer push waits rather than cancelling a
+# deployment that is already rolling out.
+concurrency:
+  group: pages-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build and link-check the book
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install mdBook
+        uses: taiki-e/install-action@cfdb7ed4ccc7c7dce37759eae89dc5674b469b39 # v2.90.3
+        with:
+          tool: mdbook@0.5.4
+
+      - name: Build
+        run: mdbook build docs
+
+      # The built HTML is what readers click, so it is what gets checked,
+      # anchors included. 404.html is skipped: its links are rooted at the
+      # deployed site path and only resolve once published.
+      - name: Check links in the book
+        uses: lycheeverse/lychee-action@e7477775783ea5526144ba13e8db5eec57747ce8 # v2.9.0
+        with:
+          lycheeVersion: v0.24.2
+          fail: true
+          jobSummary: false
+          args: >-
+            --offline --include-fragments --no-progress
+            --root-dir ${{ github.workspace }}/target/book
+            --exclude-path '404\.html$'
+            'target/book/**/*.html'
+
+      # The same pages are read on GitHub, where links resolve against the
+      # Markdown sources instead.
+      - name: Check links in the Markdown sources
+        uses: lycheeverse/lychee-action@e7477775783ea5526144ba13e8db5eec57747ce8 # v2.9.0
+        with:
+          lycheeVersion: v0.24.2
+          fail: true
+          jobSummary: false
+          args: >-
+            --offline --include-fragments --no-progress
+            'docs/**/*.md' README.md
+
+      - name: Upload the site
+        if: github.event_name != 'pull_request'
+        uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
+        with:
+          path: target/book
+
+  deploy:
+    name: Deploy to GitHub Pages
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    needs: [build]
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy
+        id: deployment
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
