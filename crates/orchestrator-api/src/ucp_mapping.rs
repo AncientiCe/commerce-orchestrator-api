@@ -15,6 +15,11 @@ use crate::signing::SigningKeyring;
 /// that negotiated it before `2026-08-25`.
 pub const UCP_PREVIOUS_VERSION: &str = "2026-04-08";
 
+/// Path of UCP's MCP binding (`services/shopping/mcp.openrpc.json`), apart from
+/// the orchestrator's native MCP server because the two use the same tool names
+/// with different arguments.
+pub const UCP_MCP_PATH: &str = "/api/v1/ucp/mcp";
+
 /// MCP protocol versions the orchestrator's own MCP server negotiates.
 pub const MCP_SUPPORTED_VERSIONS: &[&str] = &["2026-07-28", "2025-11-25", "2024-11-05"];
 
@@ -98,6 +103,15 @@ fn latest_profile(base: &str, advertised: &AdvertisedCapabilities) -> WellKnownU
         )),
         endpoint: Some(format!("{base}/api/v1/ucp")),
     }];
+    shopping.push(UcpServiceBinding {
+        version: version.to_string(),
+        spec: spec_url(version, "overview"),
+        transport: "mcp".to_string(),
+        schema: Some(format!(
+            "https://ucp.dev/{version}/services/shopping/mcp.openrpc.json"
+        )),
+        endpoint: Some(format!("{base}{UCP_MCP_PATH}")),
+    });
     if advertised.embedded_checkout {
         shopping.push(UcpServiceBinding {
             version: version.to_string(),

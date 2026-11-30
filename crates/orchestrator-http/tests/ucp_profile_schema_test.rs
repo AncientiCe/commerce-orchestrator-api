@@ -139,8 +139,9 @@ async fn every_ucp_entry_declares_the_profile_version() {
 
 #[tokio::test]
 async fn only_bindings_we_implement_are_listed_as_ucp_transports() {
-    // Our MCP server is not UCP's MCP binding and ACP is its own protocol, so
-    // neither may be listed as a dev.ucp.shopping transport.
+    // UCP's MCP binding is served at its own endpoint; the orchestrator's native
+    // MCP server is not UCP's binding and ACP is its own protocol, so neither of
+    // those may be listed as a dev.ucp.shopping transport.
     let json = profile(configured_state()).await;
     let transports: Vec<&str> = json["ucp"]["services"]["dev.ucp.shopping"]
         .as_array()
@@ -148,7 +149,11 @@ async fn only_bindings_we_implement_are_listed_as_ucp_transports() {
         .iter()
         .map(|s| s["transport"].as_str().unwrap())
         .collect();
-    assert_eq!(transports, vec!["rest", "embedded"]);
+    assert_eq!(transports, vec!["rest", "mcp", "embedded"]);
+    assert_eq!(
+        json["ucp"]["services"]["dev.ucp.shopping"][1]["endpoint"],
+        format!("{BASE}/api/v1/ucp/mcp")
+    );
     assert_eq!(
         json["ucp"]["services"]["dev.ucp.shopping"][0]["endpoint"],
         format!("{BASE}/api/v1/ucp")

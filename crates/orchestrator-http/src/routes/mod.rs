@@ -3,6 +3,7 @@
 mod a2a;
 mod discovery;
 mod health;
+mod ucp_mcp;
 mod v1;
 
 use axum::middleware;

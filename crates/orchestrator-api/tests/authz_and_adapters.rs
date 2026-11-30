@@ -1048,7 +1048,17 @@ fn discovery_advertises_signing_keys_payment_handlers_and_protocol_versions() {
     let services = manifest.ucp.services.as_ref().unwrap();
     assert!(services["dev.ucp.shopping"]
         .iter()
-        .all(|b| b.transport != "acp" && b.transport != "mcp"));
+        .all(|b| b.transport != "acp"));
+    // UCP's MCP binding has its own endpoint, apart from the native MCP server.
+    let mcp = services["dev.ucp.shopping"]
+        .iter()
+        .find(|b| b.transport == "mcp")
+        .expect("UCP MCP binding");
+    assert!(mcp
+        .endpoint
+        .as_deref()
+        .unwrap()
+        .ends_with("/api/v1/ucp/mcp"));
 }
 
 #[test]
