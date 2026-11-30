@@ -34,9 +34,9 @@ use orchestrator_api::{
     AcpDelegatePaymentRequest, AuthContext, FacadeError, PaymentHandlerDescriptor,
 };
 use orchestrator_core::contract::{
-    AddItemPayload, CancelCartPayload, CartCommand, CartId, CheckoutRequest, CreateCartPayload,
-    GetCartPayload, PaymentMethodType, RemoveItemPayload, SetFulfillmentSelectionPayload,
-    StartCheckoutPayload, UpdateItemQtyPayload,
+    AddItemPayload, CancelCartPayload, CartCommand, CartId, CartProjection, CheckoutRequest,
+    CreateCartPayload, GetCartPayload, PaymentMethodType, RemoveItemPayload,
+    SetFulfillmentSelectionPayload, StartCheckoutPayload, UpdateItemQtyPayload,
 };
 use provider_contracts::PaymentDelegationRequest;
 use std::collections::HashSet;
@@ -126,6 +126,7 @@ pub fn routes() -> Router<AppState> {
         .route("/payments/void", post(void_payment))
         .route("/payments/refund", post(refund_payment))
         .route("/mcp/message", post(mcp_message))
+        .route("/ucp/mcp", post(super::ucp_mcp::post_message))
         .route("/events/incoming", post(accept_incoming_event))
         .route("/ops/outbox/process", post(process_outbox))
         .route("/ops/dead-letter", get(list_dead_letter))
@@ -157,6 +158,25 @@ async fn ucp_create_cart(
     State(state): State<AppState>,
     Json(req): Json<UcpCartRequestDto>,
 ) -> Result<Json<UcpCartResponseDto>, ApiError> {
+    run_ucp_create_cart(&state, &auth, req).await.map(Json)
+}
+
+/// Create a cart and add its lines: UCP Create Cart, shared by the REST and MCP bindings.
+pub(crate) async fn run_ucp_create_cart(
+    state: &AppState,
+    auth: &AuthContext,
+    req: UcpCartRequestDto,
+) -> Result<UcpCartResponseDto, ApiError> {
+    let projection = create_cart_with_lines(state, auth, req).await?;
+    orchestrator_observability::incr("ucp_cart_create_total");
+    Ok(projection.into())
+}
+
+async fn create_cart_with_lines(
+    state: &AppState,
+    auth: &AuthContext,
+    req: UcpCartRequestDto,
+) -> Result<CartProjection, ApiError> {
     let merchant_id = req
         .merchant_id
         .ok_or_else(|| ApiError::BadRequest("merchant_id is required".to_string()))?;
@@ -186,8 +206,7 @@ async fn ucp_create_cart(
             )
             .await?;
     }
-    orchestrator_observability::incr("ucp_cart_create_total");
-    Ok(Json(projection.into()))
+    Ok(projection)
 }
 
 async fn ucp_get_cart(
@@ -195,17 +214,35 @@ async fn ucp_get_cart(
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<Json<UcpCartResponseDto>, ApiError> {
-    let cart_id = parse_ucp_cart_id(&id)?;
-    let projection = state
+    run_ucp_get_cart(&state, &auth, &id).await.map(Json)
+}
+
+/// UCP Get Cart, shared by the REST and MCP bindings.
+pub(crate) async fn run_ucp_get_cart(
+    state: &AppState,
+    auth: &AuthContext,
+    id: &str,
+) -> Result<UcpCartResponseDto, ApiError> {
+    let projection = load_ucp_cart(state, auth, id).await?;
+    orchestrator_observability::incr("ucp_cart_get_total");
+    Ok(projection.into())
+}
+
+/// The caller's cart or checkout session; another tenant's is refused.
+pub(crate) async fn load_ucp_cart(
+    state: &AppState,
+    auth: &AuthContext,
+    id: &str,
+) -> Result<CartProjection, ApiError> {
+    let cart_id = parse_ucp_cart_id(id)?;
+    Ok(state
         .facade
         .dispatch_cart_command_for_tenant(
             &auth.tenant_id,
             CartCommand::GetCart(GetCartPayload { cart_id }),
             None,
         )
-        .await?;
-    orchestrator_observability::incr("ucp_cart_get_total");
-    Ok(Json(projection.into()))
+        .await?)
 }
 
 async fn ucp_update_cart(
@@ -214,15 +251,29 @@ async fn ucp_update_cart(
     Path(id): Path<String>,
     Json(req): Json<UcpCartRequestDto>,
 ) -> Result<Json<UcpCartResponseDto>, ApiError> {
-    let cart_id = parse_ucp_cart_id(&id)?;
-    let mut projection = state
-        .facade
-        .dispatch_cart_command_for_tenant(
-            &auth.tenant_id,
-            CartCommand::GetCart(GetCartPayload { cart_id }),
-            None,
-        )
-        .await?;
+    run_ucp_update_cart(&state, &auth, &id, req).await.map(Json)
+}
+
+/// UCP Update Cart (full replacement of the line items), shared by the REST and MCP bindings.
+pub(crate) async fn run_ucp_update_cart(
+    state: &AppState,
+    auth: &AuthContext,
+    id: &str,
+    req: UcpCartRequestDto,
+) -> Result<UcpCartResponseDto, ApiError> {
+    let projection = replace_cart_lines(state, auth, id, req).await?;
+    orchestrator_observability::incr("ucp_cart_update_total");
+    Ok(projection.into())
+}
+
+async fn replace_cart_lines(
+    state: &AppState,
+    auth: &AuthContext,
+    id: &str,
+    req: UcpCartRequestDto,
+) -> Result<CartProjection, ApiError> {
+    let mut projection = load_ucp_cart(state, auth, id).await?;
+    let cart_id = projection.cart_id;
     let desired_existing: HashSet<String> = req
         .line_items
         .iter()
@@ -274,8 +325,7 @@ async fn ucp_update_cart(
                 .await?
         };
     }
-    orchestrator_observability::incr("ucp_cart_update_total");
-    Ok(Json(projection.into()))
+    Ok(projection)
 }
 
 async fn ucp_cancel_cart(
@@ -283,17 +333,34 @@ async fn ucp_cancel_cart(
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<Json<UcpCartResponseDto>, ApiError> {
-    let cart_id = parse_ucp_cart_id(&id)?;
-    let projection = state
+    run_ucp_cancel_cart(&state, &auth, &id).await.map(Json)
+}
+
+/// UCP Cancel Cart, shared by the REST and MCP bindings.
+pub(crate) async fn run_ucp_cancel_cart(
+    state: &AppState,
+    auth: &AuthContext,
+    id: &str,
+) -> Result<UcpCartResponseDto, ApiError> {
+    let projection = cancel_ucp_cart(state, auth, id).await?;
+    orchestrator_observability::incr("ucp_cart_cancel_total");
+    Ok(projection.into())
+}
+
+async fn cancel_ucp_cart(
+    state: &AppState,
+    auth: &AuthContext,
+    id: &str,
+) -> Result<CartProjection, ApiError> {
+    let cart_id = parse_ucp_cart_id(id)?;
+    Ok(state
         .facade
         .dispatch_cart_command_for_tenant(
             &auth.tenant_id,
             CartCommand::CancelCart(CancelCartPayload { cart_id }),
             None,
         )
-        .await?;
-    orchestrator_observability::incr("ucp_cart_cancel_total");
-    Ok(Json(projection.into()))
+        .await?)
 }
 
 /// POST /api/v1/ucp/cart/:id/fulfillment — UCP fulfillment extension (`dev.ucp.shopping.fulfillment`):
@@ -395,16 +462,25 @@ async fn ucp_get_order(
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<Json<UcpOrderResponseDto>, ApiError> {
+    run_ucp_get_order(&state, &auth_ctx, &id).await.map(Json)
+}
+
+/// UCP Get Order, shared by the REST and MCP bindings.
+pub(crate) async fn run_ucp_get_order(
+    state: &AppState,
+    auth_ctx: &AuthContext,
+    id: &str,
+) -> Result<UcpOrderResponseDto, ApiError> {
     let order = state
         .facade
-        .get_order(&id)
+        .get_order(id)
         .await?
         .ok_or_else(|| ApiError::NotFound("order not found".to_string()))?;
     if auth_ctx.tenant_id != order.tenant_id {
         return Err(ApiError::Forbidden("tenant mismatch".to_string()));
     }
     orchestrator_observability::incr("ucp_order_get_total");
-    Ok(Json(order.into()))
+    Ok(order.into())
 }
 
 fn parse_ucp_cart_id(id: &str) -> Result<CartId, ApiError> {
@@ -486,36 +562,30 @@ async fn ucp_create_checkout(
     State(state): State<AppState>,
     Json(req): Json<UcpCartRequestDto>,
 ) -> Result<Json<UcpCartResponseDto>, ApiError> {
-    let merchant_id = req
-        .merchant_id
-        .ok_or_else(|| ApiError::BadRequest("merchant_id is required".to_string()))?;
-    let mut projection = state
-        .facade
-        .dispatch_cart_command_for_tenant(
-            &auth.tenant_id,
-            CartCommand::CreateCart(CreateCartPayload {
-                merchant_id,
-                currency: req.currency,
-                tenant_id: Some(auth.tenant_id.clone()),
-            }),
-            None,
-        )
-        .await?;
+    run_ucp_create_checkout(&state, &auth, req).await.map(Json)
+}
+
+/// UCP Create Checkout: a cart with its lines, moved to checkout. Shared by the
+/// REST and MCP bindings.
+pub(crate) async fn run_ucp_create_checkout(
+    state: &AppState,
+    auth: &AuthContext,
+    req: UcpCartRequestDto,
+) -> Result<UcpCartResponseDto, ApiError> {
+    let projection = create_cart_with_lines(state, auth, req).await?;
+    let projection = start_ucp_checkout(state, auth, projection).await?;
+    orchestrator_observability::incr("ucp_checkout_create_total");
+    Ok(UcpCartResponseDto::from(projection).into_checkout(&state.payment_handlers))
+}
+
+/// Move a cart to checkout at its current version.
+pub(crate) async fn start_ucp_checkout(
+    state: &AppState,
+    auth: &AuthContext,
+    projection: CartProjection,
+) -> Result<CartProjection, ApiError> {
     let cart_id = projection.cart_id;
-    for line in req.line_items {
-        projection = state
-            .facade
-            .dispatch_cart_command_for_tenant(
-                &auth.tenant_id,
-                CartCommand::AddItem(AddItemPayload {
-                    item_id: line.item.id,
-                    quantity: line.quantity,
-                }),
-                Some(cart_id),
-            )
-            .await?;
-    }
-    projection = state
+    Ok(state
         .facade
         .dispatch_cart_command_for_tenant(
             &auth.tenant_id,
@@ -525,11 +595,7 @@ async fn ucp_create_checkout(
             }),
             Some(cart_id),
         )
-        .await?;
-    orchestrator_observability::incr("ucp_checkout_create_total");
-    Ok(Json(
-        UcpCartResponseDto::from(projection).into_checkout(&state.payment_handlers),
-    ))
+        .await?)
 }
 
 async fn ucp_get_checkout(
@@ -537,31 +603,42 @@ async fn ucp_get_checkout(
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<Json<UcpCartResponseDto>, ApiError> {
-    let cart_id = parse_ucp_cart_id(&id)?;
-    let projection = state
-        .facade
-        .dispatch_cart_command_for_tenant(
-            &auth.tenant_id,
-            CartCommand::GetCart(GetCartPayload { cart_id }),
-            None,
-        )
-        .await?;
+    run_ucp_get_checkout(&state, &auth, &id).await.map(Json)
+}
+
+/// UCP Get Checkout, shared by the REST and MCP bindings.
+pub(crate) async fn run_ucp_get_checkout(
+    state: &AppState,
+    auth: &AuthContext,
+    id: &str,
+) -> Result<UcpCartResponseDto, ApiError> {
+    let projection = load_ucp_cart(state, auth, id).await?;
     orchestrator_observability::incr("ucp_checkout_get_total");
-    Ok(Json(
-        UcpCartResponseDto::from(projection).into_checkout(&state.payment_handlers),
-    ))
+    Ok(UcpCartResponseDto::from(projection).into_checkout(&state.payment_handlers))
 }
 
 async fn ucp_update_checkout(
-    auth: AuthContextExtractor,
-    state: State<AppState>,
-    path: Path<String>,
-    req: Json<UcpCartRequestDto>,
+    AuthContextExtractor(auth): AuthContextExtractor,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(req): Json<UcpCartRequestDto>,
 ) -> Result<Json<UcpCartResponseDto>, ApiError> {
-    let payment_handlers = state.payment_handlers.clone();
-    let Json(response) = ucp_update_cart(auth, state, path, req).await?;
+    run_ucp_update_checkout(&state, &auth, &id, req)
+        .await
+        .map(Json)
+}
+
+/// UCP Update Checkout, shared by the REST and MCP bindings.
+pub(crate) async fn run_ucp_update_checkout(
+    state: &AppState,
+    auth: &AuthContext,
+    id: &str,
+    req: UcpCartRequestDto,
+) -> Result<UcpCartResponseDto, ApiError> {
+    let projection = replace_cart_lines(state, auth, id, req).await?;
+    orchestrator_observability::incr("ucp_cart_update_total");
     orchestrator_observability::incr("ucp_checkout_update_total");
-    Ok(Json(response.into_checkout(&payment_handlers)))
+    Ok(UcpCartResponseDto::from(projection).into_checkout(&state.payment_handlers))
 }
 
 async fn ucp_complete_checkout(
@@ -586,19 +663,18 @@ async fn ucp_cancel_checkout(
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<Json<UcpCartResponseDto>, ApiError> {
-    let cart_id = parse_ucp_cart_id(&id)?;
-    let projection = state
-        .facade
-        .dispatch_cart_command_for_tenant(
-            &auth.tenant_id,
-            CartCommand::CancelCart(CancelCartPayload { cart_id }),
-            None,
-        )
-        .await?;
+    run_ucp_cancel_checkout(&state, &auth, &id).await.map(Json)
+}
+
+/// UCP Cancel Checkout, shared by the REST and MCP bindings.
+pub(crate) async fn run_ucp_cancel_checkout(
+    state: &AppState,
+    auth: &AuthContext,
+    id: &str,
+) -> Result<UcpCartResponseDto, ApiError> {
+    let projection = cancel_ucp_cart(state, auth, id).await?;
     orchestrator_observability::incr("ucp_checkout_cancel_total");
-    Ok(Json(
-        UcpCartResponseDto::from(projection).into_checkout(&state.payment_handlers),
-    ))
+    Ok(UcpCartResponseDto::from(projection).into_checkout(&state.payment_handlers))
 }
 
 /// POST /api/v1/ucp/checkout/:id/embedded-link — UCP "embedded" transport / link delegation.
