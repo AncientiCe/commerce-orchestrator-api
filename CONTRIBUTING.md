@@ -7,6 +7,24 @@ Thanks for your interest in improving the Commerce Orchestrator. This project is
 - For anything beyond a small fix, open an issue first to discuss the approach (especially for new endpoints, protocol behavior changes, or persistence/schema changes).
 - Check [docs/standards/conformance-matrix.md](docs/standards/conformance-matrix.md) if your change touches UCP, A2A, AP2, ACP, or MCP behavior.
 
+## Repository layout
+
+| Path | Purpose |
+|------|---------|
+| `crates/orchestrator-core` | Domain contracts, validation, policy, state machine. |
+| `crates/orchestrator-runtime` | Event store, idempotency, commit, orchestration runner, persistence. |
+| `crates/provider-contracts` | Provider traits and DTO/error contracts. |
+| `crates/provider-mocks` | Deterministic mock provider implementations. |
+| `crates/orchestrator-observability` | Audit sink, tracing, metrics helpers. |
+| `crates/orchestrator-api` | Stable facade API for cart commands and checkout. |
+| `crates/orchestrator-http` | HTTP server (`orchestrator-server` binary) and routes. |
+| `crates/orchestrator-mcp` | MCP (Model Context Protocol) tool server for AI agent integration. |
+| `crates/integration-adapters` | HTTP clients to catalog, pricing, tax, geo, payment, receipt. |
+| `examples/happy_path` | Runnable end-to-end mock flow (`cargo run -p happy_path`). |
+| `examples/consumer_example` | Template for consumer apps (wire providers, run happy-path). |
+| `deploy/` | Kubernetes manifests and the starter Grafana dashboard. |
+| `docs/` | Integration, consumption, MCP binding, release checklist, runbooks, conformance. |
+
 ## Development workflow
 
 This project follows test-driven development:

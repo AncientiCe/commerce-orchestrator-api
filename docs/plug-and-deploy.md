@@ -161,7 +161,7 @@ UCP_SIGNING_KEY=$(openssl rand -base64 32)
    ```
 3. **Start the orchestrator:**
    ```bash
-   cargo run -p orchestrator-server
+   cargo run -p orchestrator-http --bin orchestrator-server
    ```
 4. **Health:**
    ```bash

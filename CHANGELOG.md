@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **The server starts without a config file**: with no `config.yaml` and no `BIND_ADDR`, `orchestrator-server` failed at startup with `AddrParseError` instead of listening on the documented `0.0.0.0:8080`. Docker and the Kubernetes manifests set `BIND_ADDR`, so only local runs were affected.
+- **`cargo run -p happy_path` completes again**: the example created its cart under one tenant and checked out under another, which tenant isolation rejects with `CartTenantMismatch`. A test now runs the example on every `cargo test`.
+- **Quick-start commands**: the README and plug-and-deploy guide used `cargo run -p orchestrator-server`, which names a binary rather than a package. The command is `cargo run -p orchestrator-http --bin orchestrator-server`.
+- **License detection**: `LICENSE-APACHE` now holds the full Apache License 2.0 text instead of the short notice, so GitHub and license scanners recognise the dual license.
+
+### Security
+
+- **`curve25519-dalek` 5.1.0** ([RUSTSEC-2026-0620](https://rustsec.org/advisories/RUSTSEC-2026-0620)): 5.0.0 could compute wrong scalar multiplications on its AVX-512 backend. It reaches the orchestrator through the Ed25519 signing stack.
+
+### Changed
+
+- **README rewritten** for first-time readers: what the orchestrator is for, an architecture diagram, a protocol support table with versions, and a quick start that runs end to end. The full endpoint list stays in the consumption guide; the repository layout moved to `CONTRIBUTING.md`.
+
 ## [0.12.0] - 2026-11-26
 
 Machine payments at checkout, signed webhooks, and a current dependency stack. MPP checkouts can now run the full `Payment` HTTP authentication flow: a `402` challenge, a single-use credential, and a `Payment-Receipt`. Webhooks carry the RFC 9421 signatures UCP requires. Every dependency is on its current major version, and `chrono` is replaced by `jiff`. Protocol targets are unchanged: UCP `2026-08-25`, A2A `1.0`, MCP `2026-07-28`, ACP `2026-04-17`, AP2 `0.2`.
