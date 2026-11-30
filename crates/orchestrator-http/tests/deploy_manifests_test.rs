@@ -462,3 +462,45 @@ fn helm_chart_defaults_match_the_manifest_topology() {
     let migration = values["migration"]["enabled"].as_bool();
     assert_eq!(migration, Some(true), "run migrations as a hook by default");
 }
+
+/// server.json is the MCP registry listing. The registry verifies the OCI image
+/// by its `io.modelcontextprotocol.server.name` label, which the image workflow
+/// sets, so the name, the label and the pinned image must all agree.
+#[test]
+fn mcp_registry_listing_matches_the_published_image() {
+    let listing: serde_json::Value =
+        serde_json::from_str(&repo_file("server.json")).expect("server.json parses");
+
+    assert_eq!(listing["version"].as_str(), Some(env!("CARGO_PKG_VERSION")));
+    let name = listing["name"].as_str().expect("name");
+    assert!(
+        listing["description"].as_str().expect("description").len() <= 100,
+        "the registry rejects descriptions over 100 characters"
+    );
+
+    let package = listing["packages"]
+        .as_array()
+        .expect("packages")
+        .iter()
+        .find(|p| p["registryType"].as_str() == Some("oci"))
+        .expect("an OCI package");
+    assert_eq!(
+        package["identifier"].as_str(),
+        Some(release_image().as_str())
+    );
+    assert_eq!(
+        package["transport"]["type"].as_str(),
+        Some("streamable-http")
+    );
+    let url = package["transport"]["url"].as_str().expect("transport url");
+    assert!(
+        url.ends_with("/api/v1/mcp/message"),
+        "the transport must point at the MCP endpoint, got {url}"
+    );
+
+    let workflow = repo_file(".github/workflows/image.yml");
+    assert!(
+        workflow.contains(&format!("io.modelcontextprotocol.server.name={name}")),
+        "image.yml must label the image with the server.json name {name}"
+    );
+}

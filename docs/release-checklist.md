@@ -9,7 +9,7 @@ Before cutting a release (e.g. GitHub tag and release notes), complete the follo
   - **Audit** (`.github/workflows/audit.yml`): `cargo audit` (dependency vulnerabilities).
 - [ ] For first version / branch protection: require both **CI** and **Audit** as status checks so no push or merge succeeds until both pass.
 - [ ] `CHANGELOG.md` is updated for the release version and date.
-- [ ] Version in root `Cargo.toml` (workspace.package) and any crate-specific overrides is set to the release version, and every pinned reference follows it: the README badge, the image tag in `deploy/kubernetes/`, `README.md`, `deploy/README.md` and `docs/plug-and-deploy.md`. `deploy_manifests_test` fails on any that lag.
+- [ ] Version in root `Cargo.toml` (workspace.package) and any crate-specific overrides is set to the release version, and every pinned reference follows it: the README badge, the image tag in `deploy/kubernetes/`, `README.md`, `deploy/README.md` and `docs/plug-and-deploy.md`, the Helm chart's `appVersion`, and `version` plus the image tag in `server.json`. `deploy_manifests_test` fails on any that lag.
 - [ ] Runbooks are up to date: `docs/runbooks/retries-and-outbox.md`, `dead-letter-handling.md`, `reconciliation.md`.
 - [ ] Production docs and config examples include `PUBLIC_BASE_URL` so discovery never advertises localhost in a release deployment.
 - [ ] Kubernetes manifests and deployment docs agree on the supported replica/storage topology for file-backed persistence.

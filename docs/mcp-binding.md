@@ -181,6 +181,15 @@ Transport-level problems (a missing or invalid bearer token, a missing or stale 
 
 Every message records `orchestrator_operation_calls_total{operation="mcp_tool_call"}` and the matching latency histogram, split by `success`/`error`, plus a per-tool counter and a counter for the negotiated protocol version. Unsupported version requests increment `mcp_version_unsupported_total`.
 
+## MCP registry metadata
+
+[`server.json`](../server.json) at the repository root describes this server in the format of the [MCP Registry](https://registry.modelcontextprotocol.io) (schema `2025-12-11`), as `io.github.AncientiCe/commerce-orchestrator`:
+
+- **OCI package**: the published image `ghcr.io/ancientice/commerce-orchestrator-api`, reached at `http://localhost:8080/api/v1/mcp/message` once it runs. Without configuration it starts in development mode against mock providers. The image carries the `io.modelcontextprotocol.server.name` label the registry uses to check ownership.
+- **Remote**: `https://{orchestrator_host}/api/v1/mcp/message` with a bearer token, because every merchant runs its own deployment and there is no shared hosted endpoint.
+
+The registry lists the transport as `streamable-http`: one `POST`, one `application/json` response, and `405` for `GET`.
+
 ## Relationship to ACP's MCP binding
 
 This is the orchestrator's **own** MCP surface. ACP also defines an MCP transport binding that re-expresses ACP checkout operations as MCP tools with OpenRPC descriptors; that binding is **not implemented** — `/.well-known/acp.json` advertises the REST transport only. See the [conformance matrix](standards/conformance-matrix.md).
