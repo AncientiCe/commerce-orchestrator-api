@@ -1,6 +1,7 @@
 //! Route modules for the API.
 
 mod a2a;
+mod acp_mcp;
 mod discovery;
 mod health;
 mod ucp_mcp;

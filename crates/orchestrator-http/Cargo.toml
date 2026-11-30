@@ -37,13 +37,13 @@ utoipa = "6"
 async-trait = "0.1"
 base64 = "0.23.1"
 jiff = "1"
+jsonschema = { version = "0.63", default-features = false }
 reqwest = { version = "0.13", default-features = false, features = ["json", "rustls"] }
 
 [dev-dependencies]
 sha2 = "0.11"
 provider-mocks = { path = "../provider-mocks" }
 axum-test = "21"
-jsonschema = { version = "0.63", default-features = false }
 http = "1"
 tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
 

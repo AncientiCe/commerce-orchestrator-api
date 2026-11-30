@@ -16,7 +16,7 @@ use serde_json::{json, Value};
 use std::sync::Arc;
 
 /// Every MCP endpoint; each test runs against all of them.
-const ENDPOINTS: &[&str] = &["/api/v1/mcp/message", "/api/v1/ucp/mcp"];
+const ENDPOINTS: &[&str] = &["/api/v1/mcp/message", "/api/v1/ucp/mcp", "/api/v1/acp/mcp"];
 const MODERN: &str = "2026-07-28";
 
 fn state() -> AppState {

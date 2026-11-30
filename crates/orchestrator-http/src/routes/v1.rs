@@ -127,6 +127,7 @@ pub fn routes() -> Router<AppState> {
         .route("/payments/refund", post(refund_payment))
         .route("/mcp/message", post(mcp_message))
         .route("/ucp/mcp", post(super::ucp_mcp::post_message))
+        .route("/acp/mcp", post(super::acp_mcp::post_message))
         .route("/events/incoming", post(accept_incoming_event))
         .route("/ops/outbox/process", post(process_outbox))
         .route("/ops/dead-letter", get(list_dead_letter))
