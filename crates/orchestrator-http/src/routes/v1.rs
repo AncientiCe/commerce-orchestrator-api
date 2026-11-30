@@ -31,12 +31,12 @@ use orchestrator_api::{
     parse_acp_session_id, projection_to_acp_cart, projection_to_acp_session,
     redact_checkout_request, start_checkout_command, AcpCartCreateRequest, AcpCartUpdateRequest,
     AcpCheckoutSessionCreateRequest, AcpCheckoutSessionUpdateRequest, AcpCompleteSessionRequest,
-    AcpDelegatePaymentRequest, AuthContext, FacadeError, PaymentHandlerDescriptor,
+    AcpDelegatePaymentRequest, AcpLineItem, AuthContext, FacadeError, PaymentHandlerDescriptor,
 };
 use orchestrator_core::contract::{
-    AddItemPayload, CancelCartPayload, CartCommand, CartId, CartProjection, CheckoutRequest,
-    CreateCartPayload, GetCartPayload, PaymentMethodType, RemoveItemPayload,
-    SetFulfillmentSelectionPayload, StartCheckoutPayload, UpdateItemQtyPayload,
+    AddItemPayload, CancelCartPayload, CartCommand, CartId, CartProjection, CartStatus,
+    CheckoutRequest, CreateCartPayload, GetCartPayload, PaymentMethodType, RemoveItemPayload,
+    SetFulfillmentSelectionPayload, StartCheckoutPayload, TransactionResult, UpdateItemQtyPayload,
 };
 use provider_contracts::PaymentDelegationRequest;
 use std::collections::HashSet;
@@ -757,21 +757,39 @@ async fn acp_create_session(
 ) -> Result<Json<serde_json::Value>, ApiError> {
     acp_version_from_headers(&headers)?;
     require_acp_idempotency_key(&headers)?;
+    let projection = run_acp_create_session(
+        &state,
+        &auth,
+        create_cart_command(&req),
+        add_item_commands(&req),
+    )
+    .await?;
+    Ok(Json(
+        serde_json::to_value(projection_to_acp_session(&projection)).unwrap(),
+    ))
+}
+
+/// ACP Create Checkout Session, shared by the REST and MCP bindings: a cart
+/// created by `create`, then filled by `items`.
+pub(crate) async fn run_acp_create_session(
+    state: &AppState,
+    auth: &AuthContext,
+    create: CartCommand,
+    items: Vec<CartCommand>,
+) -> Result<CartProjection, ApiError> {
     let mut projection = state
         .facade
-        .dispatch_cart_command_for_tenant(&auth.tenant_id, create_cart_command(&req), None)
+        .dispatch_cart_command_for_tenant(&auth.tenant_id, create, None)
         .await?;
     let cart_id = projection.cart_id;
-    for cmd in add_item_commands(&req) {
+    for cmd in items {
         projection = state
             .facade
             .dispatch_cart_command_for_tenant(&auth.tenant_id, cmd, Some(cart_id))
             .await?;
     }
     orchestrator_observability::incr("acp_checkout_session_create_total");
-    Ok(Json(
-        serde_json::to_value(projection_to_acp_session(&projection)).unwrap(),
-    ))
+    Ok(projection)
 }
 
 async fn acp_get_session(
@@ -782,14 +800,24 @@ async fn acp_get_session(
 ) -> Result<Json<serde_json::Value>, ApiError> {
     acp_version_from_headers(&headers)?;
     let cart_id = parse_acp_session_id(&id).map_err(ApiError::BadRequest)?;
+    let projection = run_acp_get_session(&state, &auth, cart_id).await?;
+    Ok(Json(
+        serde_json::to_value(projection_to_acp_session(&projection)).unwrap(),
+    ))
+}
+
+/// ACP Retrieve Checkout Session, shared by the REST and MCP bindings.
+pub(crate) async fn run_acp_get_session(
+    state: &AppState,
+    auth: &AuthContext,
+    cart_id: CartId,
+) -> Result<CartProjection, ApiError> {
     let projection = state
         .facade
         .dispatch_cart_command_for_tenant(&auth.tenant_id, get_cart_command(cart_id), None)
         .await?;
     orchestrator_observability::incr("acp_checkout_session_get_total");
-    Ok(Json(
-        serde_json::to_value(projection_to_acp_session(&projection)).unwrap(),
-    ))
+    Ok(projection)
 }
 
 async fn acp_update_session(
@@ -801,12 +829,27 @@ async fn acp_update_session(
 ) -> Result<Json<serde_json::Value>, ApiError> {
     acp_version_from_headers(&headers)?;
     let cart_id = parse_acp_session_id(&id).map_err(ApiError::BadRequest)?;
+    let projection = run_acp_update_session(&state, &auth, cart_id, req.line_items).await?;
+    Ok(Json(
+        serde_json::to_value(projection_to_acp_session(&projection)).unwrap(),
+    ))
+}
+
+/// ACP Update Checkout Session, shared by the REST and MCP bindings.
+/// `line_items` replace the session's lines: a line with an `id` keeps that
+/// line at the given quantity, one without is added, and current lines not
+/// named are removed.
+pub(crate) async fn run_acp_update_session(
+    state: &AppState,
+    auth: &AuthContext,
+    cart_id: CartId,
+    line_items: Vec<AcpLineItem>,
+) -> Result<CartProjection, ApiError> {
     let mut projection = state
         .facade
         .dispatch_cart_command_for_tenant(&auth.tenant_id, get_cart_command(cart_id), None)
         .await?;
-    let desired: HashSet<String> = req
-        .line_items
+    let desired: HashSet<String> = line_items
         .iter()
         .filter_map(|line| line.id.clone())
         .collect();
@@ -827,7 +870,7 @@ async fn acp_update_session(
                 .await?;
         }
     }
-    for line in req.line_items {
+    for line in line_items {
         projection = if let Some(line_id) = line.id {
             state
                 .facade
@@ -855,9 +898,7 @@ async fn acp_update_session(
         };
     }
     orchestrator_observability::incr("acp_checkout_session_update_total");
-    Ok(Json(
-        serde_json::to_value(projection_to_acp_session(&projection)).unwrap(),
-    ))
+    Ok(projection)
 }
 
 async fn acp_complete_session(
@@ -870,26 +911,42 @@ async fn acp_complete_session(
     acp_version_from_headers(&headers)?;
     require_acp_idempotency_key(&headers)?;
     let cart_id = parse_acp_session_id(&id).map_err(ApiError::BadRequest)?;
-    let projection = state
+    let (_, result) = run_acp_complete_session(&state, &auth_ctx, cart_id, |projection| {
+        complete_to_checkout_request(cart_id, projection.version, &projection.currency, &req)
+    })
+    .await?;
+    Ok(Json(result.into()))
+}
+
+/// ACP Complete Checkout Session, shared by the REST and MCP bindings: start
+/// checkout if the session is still a draft, then execute the checkout that
+/// `request` builds from the session. Returns the session as it was paid for.
+pub(crate) async fn run_acp_complete_session(
+    state: &AppState,
+    auth: &AuthContext,
+    cart_id: CartId,
+    request: impl FnOnce(&CartProjection) -> CheckoutRequest,
+) -> Result<(CartProjection, TransactionResult), ApiError> {
+    let mut projection = state
         .facade
-        .dispatch_cart_command_for_tenant(&auth_ctx.tenant_id, get_cart_command(cart_id), None)
+        .dispatch_cart_command_for_tenant(&auth.tenant_id, get_cart_command(cart_id), None)
         .await?;
-    let _ = state
-        .facade
-        .dispatch_cart_command_for_tenant(
-            &auth_ctx.tenant_id,
-            start_checkout_command(cart_id, projection.version),
-            Some(cart_id),
-        )
-        .await?;
-    let checkout =
-        complete_to_checkout_request(cart_id, projection.version, &projection.currency, &req);
+    if projection.status == CartStatus::Draft {
+        projection = state
+            .facade
+            .dispatch_cart_command_for_tenant(
+                &auth.tenant_id,
+                start_checkout_command(cart_id, projection.version),
+                Some(cart_id),
+            )
+            .await?;
+    }
     let result = state
         .facade
-        .execute_checkout_authorized(&auth_ctx, checkout)
+        .execute_checkout_authorized(auth, request(&projection))
         .await?;
     orchestrator_observability::incr("acp_checkout_session_complete_total");
-    Ok(Json(result.into()))
+    Ok((projection, result))
 }
 
 async fn acp_cancel_session(
@@ -901,17 +958,27 @@ async fn acp_cancel_session(
     acp_version_from_headers(&headers)?;
     require_acp_idempotency_key(&headers)?;
     let cart_id = parse_acp_session_id(&id).map_err(ApiError::BadRequest)?;
-    let projection = state
-        .facade
-        .dispatch_cart_command_for_tenant(&auth.tenant_id, cancel_cart_command(cart_id), None)
-        .await?;
-    orchestrator_observability::incr("acp_checkout_session_cancel_total");
+    let projection = run_acp_cancel_session(&state, &auth, cart_id).await?;
     Ok(Json(
         serde_json::to_value(projection_to_acp_session(&projection)).unwrap(),
     ))
 }
 
-/// ACP Cart Capability (added `2026-04-17`): pre-checkout basket state, decoupled from the
+/// ACP Cancel Checkout Session, shared by the REST and MCP bindings.
+pub(crate) async fn run_acp_cancel_session(
+    state: &AppState,
+    auth: &AuthContext,
+    cart_id: CartId,
+) -> Result<CartProjection, ApiError> {
+    let projection = state
+        .facade
+        .dispatch_cart_command_for_tenant(&auth.tenant_id, cancel_cart_command(cart_id), None)
+        .await?;
+    orchestrator_observability::incr("acp_checkout_session_cancel_total");
+    Ok(projection)
+}
+
+// ACP Cart Capability (added `2026-04-17`): pre-checkout basket state, decoupled from the
 /// checkout session. `POST /api/v1/acp/carts` creates a cart with estimated pricing.
 async fn acp_create_cart(
     AuthContextExtractor(auth): AuthContextExtractor,
