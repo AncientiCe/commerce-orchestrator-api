@@ -91,7 +91,7 @@ Codes follow the UCP signatures specification:
 
 | Method | Path | Description |
 |--------|------|-------------|
-| `GET` | `/.well-known/ucp` | UCP `2026-08-25` business profile: `ucp.services`, `ucp.capabilities`, `ucp.payment_handlers`, the `keys[]` JWK Set, and an `orchestrator` member with the MCP endpoint, ACP discovery URL, neighbouring protocol versions and feature flags. `ucp.supported_versions` links `?ucp_version=2026-04-08` (previous shape) and the `2026-01-23` / `2026-01-11` legacy manifests. Cached `public, max-age=300`. No auth required. |
+| `GET` | `/.well-known/ucp` | UCP `2026-08-25` business profile: `ucp.services` (`rest`, `mcp` and, when configured, `embedded` transports for `dev.ucp.shopping`), `ucp.capabilities`, `ucp.payment_handlers`, the `keys[]` JWK Set, and an `orchestrator` member with the MCP endpoint, ACP discovery URL, neighbouring protocol versions and feature flags. `ucp.supported_versions` links `?ucp_version=2026-04-08` (previous shape) and the `2026-01-23` / `2026-01-11` legacy manifests. Cached `public, max-age=300`. No auth required. |
 | `GET` | `/.well-known/acp.json` | ACP discovery document: `protocol` (name/version/supported_versions), `api_base_url`, `transports`, and `capabilities.services` (`checkout`, `carts`, `delegate_payment`). No auth required. |
 
 ### Cart and checkout
@@ -301,6 +301,10 @@ sequenceDiagram
   end
 ```
 
+### UCP MCP binding (POST /api/v1/ucp/mcp)
+
+UCP platforms that use MCP (UCP's `services/shopping/mcp.openrpc.json`) call the checkout, cart, catalog and order operations as MCP tools at `POST /api/v1/ucp/mcp`, listed in `/.well-known/ucp` as the `mcp` transport of `dev.ucp.shopping`. The tools run the same code as the REST binding and return the same UCP bodies, in `result.structuredContent`. Each call carries `arguments.meta["ucp-agent"].profile`; `complete_checkout`, `cancel_checkout` and `cancel_cart` also need a UUID `meta["idempotency-key"]`. See [MCP binding](mcp-binding.md#ucps-mcp-binding) for tools, errors and metrics.
+
 ### UCP response bodies
 
 Cart, checkout session, and order bodies validate against the UCP `2026-08-25` schemas (`shopping/cart.json`, `shopping/checkout.json`, `shopping/order.json`):
@@ -428,7 +432,7 @@ Failed requests return JSON:
 { "error": "<message>", "code": "<CODE>" }
 ```
 
-Common codes: `BAD_REQUEST`, `UNAUTHORIZED`, `FORBIDDEN`, `NOT_FOUND`, `VALIDATION_ERROR`, `IDEMPOTENCY_CONFLICT`, `PAYMENT_ERROR`, `AMOUNT_MISMATCH`, `TENANT_MISMATCH` (`403`, the cart or resource belongs to another tenant), `GEO_BLOCKED` (`403`, your geo provider refused the cart's destination), `STORE_ERROR`, `RUNNER_ERROR`, `NOT_CONFIGURED` (`501`, the deployment does not offer that capability), `PAYMENT_DELEGATION_ERROR` (`502`, the PSP failed). Use the HTTP status code (4xx/5xx) and `code` for handling.
+Common codes: `BAD_REQUEST`, `UNAUTHORIZED`, `FORBIDDEN`, `NOT_FOUND`, `VALIDATION_ERROR`, `IDEMPOTENCY_CONFLICT`, `PAYMENT_ERROR`, `AMOUNT_MISMATCH`, `TENANT_MISMATCH` (`403`, the cart or resource belongs to another tenant), `GEO_BLOCKED` (`403`, your geo provider refused the cart's destination), `MERCHANT_REQUIRED` (`400`, a UCP cart or checkout named no `merchant_id` and `UCP_DEFAULT_MERCHANT_ID` is unset), `STORE_ERROR`, `RUNNER_ERROR`, `NOT_CONFIGURED` (`501`, the deployment does not offer that capability), `PAYMENT_DELEGATION_ERROR` (`502`, the PSP failed). Use the HTTP status code (4xx/5xx) and `code` for handling.
 
 ACP-specific: every mutating ACP POST route (`checkout_sessions` create/complete/cancel, `delegate_payment`, `carts` create/cancel) requires a non-empty `Idempotency-Key` header; a missing or blank header returns `400` with `code: idempotency_key_required`.
 
@@ -454,7 +458,7 @@ The orchestrator is a middleware API layer. Operators configure where each downs
 | `RECEIPT_BASE_URL` | Receipt service base URL. |
 | `UCP_SIGNING_KEY_ID`, `UCP_SIGNING_KEY` | Signing material (Ed25519 seed, or P-256 scalar with `UCP_SIGNING_KEY_ALG=ES256`); production will not start without them. |
 
-Optional: `AUTH_TENANT_ID`, `AUTH_CALLER_ID` (default `prod` for static mode), `AP2_TRUSTED_ISSUERS` (comma-separated allowlist for strict AP2 issuer checks and JWT issuer checks), `UCP_SIGNING_KEY_ALG`, `UCP_SIGNING_PREVIOUS_KEYS`, `UCP_AGENT_KEYS`, `UCP_AGENT_JWKS`, and `UCP_PAYMENT_HANDLERS` (see [Message signing](#message-signing-ucp-rfc-9421)), `FULFILLMENT_BASE_URL`, `PAYMENT_DELEGATION_BASE_URL`, `IDENTITY_LINK_BASE_URL`, and `EMBEDDED_CHECKOUT_URL`. Capabilities backed by an optional service are advertised only when that service is configured; the endpoint returns `501` with `code: NOT_CONFIGURED` otherwise. Config can be loaded from a file (`CONFIG_FILE` or `config.yaml`) with env overrides.
+Optional: `AUTH_TENANT_ID`, `AUTH_CALLER_ID` (default `prod` for static mode), `AP2_TRUSTED_ISSUERS` (comma-separated allowlist for strict AP2 issuer checks and JWT issuer checks), `UCP_SIGNING_KEY_ALG`, `UCP_SIGNING_PREVIOUS_KEYS`, `UCP_AGENT_KEYS`, `UCP_AGENT_JWKS`, and `UCP_PAYMENT_HANDLERS` (see [Message signing](#message-signing-ucp-rfc-9421)), `FULFILLMENT_BASE_URL`, `PAYMENT_DELEGATION_BASE_URL`, `IDENTITY_LINK_BASE_URL`, `EMBEDDED_CHECKOUT_URL`, `UCP_DEFAULT_MERCHANT_ID` (merchant for UCP carts and checkouts whose body has no `merchant_id`; a body value wins) and `UCP_CATALOG_CURRENCY` (ISO 4217 currency for UCP catalog prices when the request has no `context.currency`). Capabilities backed by an optional service are advertised only when that service is configured; the endpoint returns `501` with `code: NOT_CONFIGURED` otherwise. Config can be loaded from a file (`CONFIG_FILE` or `config.yaml`) with env overrides.
 
 AP2 note: this release aligns with AP2 **0.2** (closed mandates plus optional open/HNP mandates with amount and currency constraints). Strict mode remains fail-closed.
 

@@ -52,7 +52,7 @@ A merchant has one catalog and one payment provider. Instead of building every p
 
 | Protocol | Version | What the orchestrator serves |
 |----------|---------|------------------------------|
-| [UCP](https://ucp.dev) | `2026-08-25` (older profiles via `supported_versions`) | `/.well-known/ucp` business profile validated against the official schema, REST cart, checkout, catalog, order and fulfillment bindings, embedded checkout handoff |
+| [UCP](https://ucp.dev) | `2026-08-25` (older profiles via `supported_versions`) | `/.well-known/ucp` business profile validated against the official schema, REST cart, checkout, catalog, order and fulfillment bindings, MCP binding for checkout, cart, catalog and order, embedded checkout handoff |
 | [ACP](https://github.com/agentic-commerce-protocol/agentic-commerce-protocol) | `2026-04-17` | Checkout sessions, carts and delegate payment under `/api/v1/acp/*`, plus `/.well-known/acp.json` |
 | [A2A](https://a2a-protocol.org) | `1.0` (`0.3` envelopes accepted) | Agent Card at `/.well-known/agent-card.json` and the HTTP+JSON `SendMessage` binding |
 | [MCP](https://modelcontextprotocol.io) | `2026-07-28` (plus `2025-11-25`, `2024-11-05`) | JSON-RPC tool server for cart, checkout, catalog and orders ([binding](docs/mcp-binding.md)) |

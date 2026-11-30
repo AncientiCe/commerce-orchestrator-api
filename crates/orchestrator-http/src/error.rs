@@ -104,6 +104,9 @@ fn orchestrator_error_to_http(e: &FacadeError) -> (StatusCode, &'static str) {
     };
     use orchestrator_runtime::RunnerError;
     match e {
+        Authz(orchestrator_api::AuthzError::TenantMismatch) => {
+            (StatusCode::FORBIDDEN, "TENANT_MISMATCH")
+        }
         Authz(_) => (StatusCode::FORBIDDEN, "AUTHZ_ERROR"),
         Ap2Verification(_) => (StatusCode::BAD_REQUEST, "AP2_VERIFICATION_ERROR"),
         IdentityLink(_) => (StatusCode::BAD_REQUEST, "IDENTITY_LINK_ERROR"),
@@ -151,5 +154,21 @@ mod tests {
             orchestrator_error_to_http(&FacadeError::Runner(RunnerError::CartTenantMismatch));
         assert_eq!(status, StatusCode::FORBIDDEN);
         assert_eq!(code, "TENANT_MISMATCH");
+    }
+
+    /// The facade refuses another tenant's cart before the runner sees the
+    /// command; that refusal carries the documented code too.
+    #[test]
+    fn a_facade_tenant_refusal_is_tenant_mismatch() {
+        let (status, code) = orchestrator_error_to_http(&FacadeError::Authz(
+            orchestrator_api::AuthzError::TenantMismatch,
+        ));
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        assert_eq!(code, "TENANT_MISMATCH");
+
+        let (_, code) = orchestrator_error_to_http(&FacadeError::Authz(
+            orchestrator_api::AuthzError::MissingScope("checkout:execute".to_string()),
+        ));
+        assert_eq!(code, "AUTHZ_ERROR");
     }
 }

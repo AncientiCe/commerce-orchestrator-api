@@ -149,10 +149,12 @@ async fn well_known_ucp_returns_200_and_manifest() {
         "rest binding should point at UCP-native base endpoint"
     );
     assert!(
-        !shopping
-            .iter()
-            .any(|binding| binding.get("transport").and_then(|v| v.as_str()) == Some("mcp")),
-        "the orchestrator's MCP server is not UCP's MCP binding"
+        shopping.iter().any(|binding| {
+            binding.get("transport").and_then(|v| v.as_str()) == Some("mcp")
+                && binding.get("endpoint").and_then(|v| v.as_str())
+                    == Some("https://orchestrator.example.com/api/v1/ucp/mcp")
+        }),
+        "UCP's MCP binding has its own endpoint; the native MCP server is not it"
     );
     assert_eq!(
         json["orchestrator"]["mcp_endpoint"],

@@ -245,6 +245,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         state
     };
     let state = state.with_payment_handlers(server_config.server.payment_handlers()?);
+    let state = match server_config.server.ucp_default_merchant_id.clone() {
+        Some(merchant_id) => state.with_default_merchant_id(merchant_id),
+        None => state,
+    };
+    let state = match server_config.server.catalog_currency()? {
+        Some(currency) => state.with_catalog_currency(currency),
+        None => state,
+    };
     let state = match server_config.server.mpp_settings()? {
         Some(settings) => {
             tracing::info!(
