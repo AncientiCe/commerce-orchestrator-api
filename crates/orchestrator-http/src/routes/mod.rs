@@ -3,7 +3,10 @@
 mod a2a;
 mod discovery;
 mod health;
+mod ucp_a2a;
 mod ucp_mcp;
+
+pub(crate) use ucp_a2a::ReplayCache;
 
 pub(crate) use ucp_mcp::iso_currency;
 mod v1;

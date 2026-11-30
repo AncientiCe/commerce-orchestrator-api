@@ -34,9 +34,10 @@ use orchestrator_api::{
     AcpDelegatePaymentRequest, AuthContext, FacadeError, PaymentHandlerDescriptor,
 };
 use orchestrator_core::contract::{
-    AddItemPayload, CancelCartPayload, CartCommand, CartId, CartProjection, CheckoutRequest,
-    CreateCartPayload, GetCartPayload, PaymentMethodType, RemoveItemPayload,
-    SetFulfillmentSelectionPayload, StartCheckoutPayload, UpdateItemQtyPayload,
+    AddItemPayload, CancelCartPayload, CartCommand, CartId, CartProjection, CartStatus,
+    CheckoutRequest, CreateCartPayload, CustomerHint, GetCartPayload, PaymentIntent,
+    PaymentMethodType, RemoveItemPayload, SetFulfillmentSelectionPayload, StartCheckoutPayload,
+    TransactionStatus, UpdateItemQtyPayload,
 };
 use provider_contracts::PaymentDelegationRequest;
 use std::collections::HashSet;
@@ -112,9 +113,24 @@ pub fn routes() -> Router<AppState> {
         // A2A 1.0 HTTP+JSON binding: `/message:send` (the colon is part of the
         // path, so it is matched as an operation name) and task operations.
         .route("/a2a/{operation}", post(super::a2a::post_operation))
+        .route("/a2a/jsonrpc", post(super::a2a::post_jsonrpc))
+        .route("/a2a/tasks", get(super::a2a::list_tasks))
         .route(
             "/a2a/tasks/{task}",
             get(super::a2a::get_task).post(super::a2a::post_task),
+        )
+        .route(
+            "/a2a/tasks/{task}/pushNotificationConfigs",
+            get(super::a2a::push_notification_configs).post(super::a2a::push_notification_configs),
+        )
+        .route(
+            "/a2a/tasks/{task}/pushNotificationConfigs/{config}",
+            get(super::a2a::push_notification_configs)
+                .delete(super::a2a::push_notification_configs),
+        )
+        .route(
+            "/a2a/extendedAgentCard",
+            get(super::a2a::extended_agent_card),
         )
         .route("/orders", get(list_orders))
         .route("/orders/{id}", get(get_order))
@@ -691,6 +707,110 @@ pub(crate) async fn run_ucp_cancel_checkout(
     let projection = cancel_ucp_cart(state, auth, id).await?;
     orchestrator_observability::incr("ucp_checkout_cancel_total");
     Ok(UcpCartResponseDto::from(projection).into_checkout(&state.payment_handlers))
+}
+
+/// UCP Complete Checkout: pay with the checkout's payment instrument
+/// (`checkout.payment.instruments[0]`) and place the order. Shared by the MCP
+/// and A2A bindings. The idempotency key is the checkout runner's, so a retry
+/// replays the first outcome; a key already spent on another checkout is a
+/// `409 IDEMPOTENCY_CONFLICT`.
+pub(crate) async fn run_ucp_complete_checkout(
+    state: &AppState,
+    auth: &AuthContext,
+    id: &str,
+    checkout: &serde_json::Value,
+    idempotency_key: String,
+) -> Result<serde_json::Value, ApiError> {
+    let mut projection = load_ucp_cart(state, auth, id).await?;
+    if projection.status == CartStatus::Draft {
+        projection = start_ucp_checkout(state, auth, projection).await?;
+    }
+    let instrument = &checkout["payment"]["instruments"][0];
+    let token = instrument["credential"]["token"].as_str().ok_or_else(|| {
+        ApiError::BadRequestWithCode(
+            "checkout.payment.instruments[0].credential.token is required".to_string(),
+            "MISSING".to_string(),
+        )
+    })?;
+    let buyer = &checkout["buyer"];
+    let full_name = [buyer["first_name"].as_str(), buyer["last_name"].as_str()]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+        .join(" ");
+    let cart_id = projection.cart_id;
+    let request = CheckoutRequest {
+        tenant_id: auth.tenant_id.clone(),
+        merchant_id: projection.merchant_id.clone(),
+        cart_id,
+        cart_version: projection.version,
+        currency: projection.currency.clone(),
+        customer: buyer.is_object().then(|| CustomerHint {
+            email: buyer["email"].as_str().map(str::to_string),
+            full_name: (!full_name.is_empty()).then_some(full_name),
+        }),
+        location: None,
+        payment_intent: PaymentIntent {
+            amount_minor: projection.total_minor,
+            token_or_reference: token.to_string(),
+            ap2_consent_proof: None,
+            payment_handler_id: instrument["handler_id"].as_str().map(str::to_string),
+            payment_method_type: None,
+            mpp_method: None,
+            mpp_intent: None,
+        },
+        idempotency_key,
+    };
+    let result = state
+        .facade
+        .execute_checkout_authorized(auth, request)
+        .await?;
+    let order = match &result.order_id {
+        Some(order_id) => state.facade.get_order(order_id).await?,
+        None => None,
+    };
+    if order
+        .as_ref()
+        .is_some_and(|order| order.checkout_id != cart_id)
+    {
+        orchestrator_observability::incr("ucp_checkout_idempotency_conflict_total");
+        return Err(ApiError::Conflict(
+            "Idempotency key reused with different payload".to_string(),
+            "IDEMPOTENCY_CONFLICT".to_string(),
+        ));
+    }
+    orchestrator_observability::incr("ucp_checkout_complete_total");
+    let mut payload = serde_json::to_value(
+        UcpCartResponseDto::from(projection).into_checkout(&state.payment_handlers),
+    )
+    .map_err(|_| ApiError::Internal)?;
+    match (result.status, order) {
+        (TransactionStatus::Completed, Some(order)) => {
+            payload["status"] = serde_json::json!("completed");
+            payload["order"] = serde_json::json!({
+                "id": order.order_id,
+                "permalink_url": absolute_url(&state.discovery_base_url, &order.permalink_url),
+            });
+        }
+        (status, _) => {
+            payload["messages"] = serde_json::json!([{
+                "type": "error",
+                "code": "payment_failed",
+                "content": format!("checkout ended {status:?}"),
+                "severity": "recoverable",
+            }]);
+        }
+    }
+    Ok(payload)
+}
+
+/// `path` made absolute against the public base URL.
+fn absolute_url(base: &str, path: &str) -> String {
+    if path.starts_with("http://") || path.starts_with("https://") {
+        path.to_string()
+    } else {
+        format!("{}{}", base.trim_end_matches('/'), path)
+    }
 }
 
 /// POST /api/v1/ucp/checkout/:id/embedded-link — UCP "embedded" transport / link delegation.

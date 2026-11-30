@@ -41,6 +41,7 @@ jobs:
           cargo test -p orchestrator-api --test ucp_signing
           cargo test -p orchestrator-api --test signed_webhooks
           cargo test -p orchestrator-http --test a2a_binding_test
+          cargo test -p orchestrator-http --test ucp_a2a_binding_test
           cargo test -p orchestrator-api --test authz_and_adapters
           cargo test -p orchestrator-http --test mpp_checkout_test
 
