@@ -13,11 +13,15 @@ This guide walks from zero to a running Commerce Orchestrator calling your six d
 
 The orchestrator calls your services over HTTP. Each base URL must not have a trailing slash. Implement the following endpoints so the integration adapters can call them.
 
+The machine-readable version of this section is the OpenAPI 3.1 spec [`providers/openapi.yaml`](providers/openapi.yaml). Generate server stubs from it, or load it into your API tooling. A test in the `integration-adapters` crate checks it against the adapters on every CI run, so it does not drift from what the orchestrator actually sends.
+
 ### Catalog
 
 | Method | Path | Request | Response (200) |
 |--------|------|---------|----------------|
 | `GET` | `{base}/items/{item_id}` | — | `{ "id": "<string>", "title": "<string>", "price_minor": <integer> }` |
+| `POST` | `{base}/catalog/lookup` | `{ "ids": ["<string>"] }` | `{ "products": [ { "id", "title", "price_minor" } ] }` |
+| `POST` | `{base}/catalog/search` | `{ "query": "<string>"? }` | `{ "products": [ { "id", "title", "price_minor" } ] }` |
 
 - 404 or non-2xx: item not found or error.
 
@@ -64,6 +68,14 @@ The orchestrator calls your services over HTTP. Each base URL must not have a tr
 | `POST` | `{base}/receipts/generate` | `{ "cart": <CartProjection>, "result": <TransactionResult> }` | `{ "content": "<string>" }` |
 
 - `content` is the receipt text or payload your system returns (e.g. PDF URL or plain text).
+
+### Fulfillment (optional)
+
+| Method | Path | Request (JSON body) | Response (200) |
+|--------|------|----------------------|----------------|
+| `POST` | `{base}/fulfillment/quote` | `{ "cart": <CartProjection>, "method_type": "shipping"\|"pickup", "destination": <destination>, "line_item_ids": ["<string>"] }` | `{ "options": [ { "id", "title", "description"?, "carrier"?, "earliest_fulfillment_time"?, "latest_fulfillment_time"?, "amount_minor" } ] }` |
+
+- Without `FULFILLMENT_BASE_URL`, the orchestrator quotes its built-in standard, express and pickup options.
 
 ### Payment delegation (optional)
 
@@ -242,5 +254,6 @@ If any step fails, check server logs, downstream connectivity, and [runbooks](ru
 
 - [Consumer integration](consumer-integration.md) — REST API usage and auth.
 - [Consumption guide](consumption-guide.md) — Full request/response shapes and config.
-- [Deployment](deploy/README.md) — Kubernetes details, secrets, HPA, rollback.
+- [Provider OpenAPI spec](providers/openapi.yaml) — The downstream APIs above, as OpenAPI 3.1.
+- [Deployment](../deploy/README.md) — Kubernetes details, secrets, HPA, rollback.
 - [Runbooks](runbooks/) — Outbox, dead-letter, reconciliation.
