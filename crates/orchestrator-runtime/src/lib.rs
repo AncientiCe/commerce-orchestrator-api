@@ -1,5 +1,6 @@
 //! Durable execution, idempotency, and atomic commit.
 
+pub mod authentication;
 pub mod commit;
 pub mod effects;
 pub mod events;
@@ -14,6 +15,7 @@ pub mod store_error;
 pub mod store_traits;
 pub mod webhooks;
 
+pub use authentication::*;
 pub use commit::*;
 pub use effects::*;
 pub use events::*;

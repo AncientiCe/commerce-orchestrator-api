@@ -6,8 +6,8 @@ use crate::ap2_verification::{
 };
 use crate::authz::{authorize_checkout, AuthContext, AuthzError};
 use orchestrator_core::contract::{
-    CartCommand, CartId, CartProjection, CheckoutRequest, OrderRecord, PaymentLifecycleRequest,
-    PaymentState, TransactionResult, TransactionStatus,
+    AuthenticationResult, CartCommand, CartId, CartProjection, CheckoutRequest, OrderRecord,
+    PaymentLifecycleRequest, PaymentState, TransactionResult, TransactionStatus,
 };
 use orchestrator_core::policy::PolicyEngine;
 use orchestrator_core::{UCP_LATEST_VERSION, UCP_SUPPORTED_VERSIONS};
@@ -33,6 +33,8 @@ pub struct OrchestratorFacade {
     /// Identity system that binds an agent to a platform identity. `None` means
     /// identity linking is not offered here.
     identity_link: Option<Arc<dyn IdentityLinkProvider>>,
+    /// Whether the payment provider declared 3DS2 step-up support.
+    payment_supports_authentication: bool,
 }
 
 impl OrchestratorFacade {
@@ -54,11 +56,13 @@ impl OrchestratorFacade {
             receipt,
             fulfillment: None,
         };
+        let payment_supports_authentication = providers.payment.supports_authentication();
         Self {
             runner: Runner::new(providers, policy),
             ap2_strict: false,
             payment_delegation: None,
             identity_link: None,
+            payment_supports_authentication,
         }
     }
 
@@ -95,6 +99,18 @@ impl OrchestratorFacade {
     /// Whether this deployment can actually link identities.
     pub fn supports_identity_linking(&self) -> bool {
         self.identity_link.is_some()
+    }
+
+    /// Whether the payment provider can run 3DS2 step-up, so discovery may
+    /// advertise UCP payment authentication and ACP `3ds` interventions.
+    pub fn supports_payment_authentication(&self) -> bool {
+        self.payment_supports_authentication
+    }
+
+    /// Change how long a checkout may wait on 3DS2 authentication (default 15 minutes).
+    pub fn with_payment_authentication_ttl(mut self, ttl: std::time::Duration) -> Self {
+        self.runner = self.runner.with_authentication_ttl(ttl);
+        self
     }
 
     /// Deliver outbox messages to this orchestrator's registered webhooks.
@@ -147,12 +163,14 @@ impl OrchestratorFacade {
             receipt,
             fulfillment: None,
         };
+        let payment_supports_authentication = providers.payment.supports_authentication();
         let runner = Runner::new_persistent(providers, policy, base_path).await?;
         Ok(Self {
             runner,
             ap2_strict: false,
             payment_delegation: None,
             identity_link: None,
+            payment_supports_authentication,
         })
     }
 
@@ -177,12 +195,14 @@ impl OrchestratorFacade {
             receipt,
             fulfillment: None,
         };
+        let payment_supports_authentication = providers.payment.supports_authentication();
         let runner = Runner::new_postgres(providers, policy, database_url).await?;
         Ok(Self {
             runner,
             ap2_strict: false,
             payment_delegation: None,
             identity_link: None,
+            payment_supports_authentication,
         })
     }
 
@@ -244,9 +264,25 @@ impl OrchestratorFacade {
     }
 
     /// Execute checkout for a cart.
+    ///
+    /// When the payment provider asks for 3DS2 authentication the result is
+    /// [`TransactionStatus::AuthenticationRequired`] with the step-up in
+    /// `authentication`; see [`Self::checkout_outcome`] and
+    /// [`Self::submit_authentication_result`] for how it resumes.
     pub async fn execute_checkout(
         &self,
         request: CheckoutRequest,
+    ) -> Result<TransactionResult, FacadeError> {
+        self.execute_checkout_for_instrument(request, None).await
+    }
+
+    /// [`Self::execute_checkout`], naming the protocol-level payment instrument
+    /// the token came from (UCP `payment.instruments[].id`), so a 3DS2 pause can
+    /// point its actions at it.
+    pub async fn execute_checkout_for_instrument(
+        &self,
+        request: CheckoutRequest,
+        payment_instrument_id: Option<String>,
     ) -> Result<TransactionResult, FacadeError> {
         let started = Instant::now();
         if self.ap2_strict {
@@ -271,7 +307,7 @@ impl OrchestratorFacade {
         }
         let result = self
             .runner
-            .execute_checkout(request)
+            .execute_checkout_for_instrument(request, payment_instrument_id)
             .await
             .map_err(FacadeError::Runner);
         let status = match &result {
@@ -306,8 +342,79 @@ impl OrchestratorFacade {
         context: &AuthContext,
         request: CheckoutRequest,
     ) -> Result<TransactionResult, FacadeError> {
+        self.execute_checkout_authorized_for_instrument(context, request, None)
+            .await
+    }
+
+    /// [`Self::execute_checkout_authorized`] with the payment instrument id, as
+    /// in [`Self::execute_checkout_for_instrument`].
+    pub async fn execute_checkout_authorized_for_instrument(
+        &self,
+        context: &AuthContext,
+        request: CheckoutRequest,
+        payment_instrument_id: Option<String>,
+    ) -> Result<TransactionResult, FacadeError> {
         authorize_checkout(context, &request).map_err(FacadeError::Authz)?;
-        self.execute_checkout(request).await
+        self.execute_checkout_for_instrument(request, payment_instrument_id)
+            .await
+    }
+
+    /// Where the 3DS2 checkout of `cart_id` stands for `tenant_id`. A paused
+    /// checkout is resumed first when the payment provider reports the
+    /// authentication finished, so reading it is how UCP platforms (which poll
+    /// Get Checkout after an action) move it on. `None` when the cart has no
+    /// 3DS2 checkout on record for that tenant.
+    pub async fn checkout_outcome(
+        &self,
+        tenant_id: &str,
+        cart_id: &CartId,
+    ) -> Result<Option<TransactionResult>, FacadeError> {
+        let started = Instant::now();
+        let result = self
+            .runner
+            .checkout_outcome(tenant_id, cart_id)
+            .await
+            .map_err(FacadeError::Runner);
+        let status = match &result {
+            Ok(Some(r)) => checkout_status_label(r),
+            Ok(None) => "not_found",
+            Err(_) => "error",
+        };
+        orchestrator_observability::observe_operation(
+            "checkout_outcome",
+            status,
+            started.elapsed().as_secs_f64(),
+        );
+        result
+    }
+
+    /// Resume the paused checkout of `cart_id` with an authentication result
+    /// the agent obtained itself (ACP delegate authentication). Repeating the
+    /// call after it resumed returns the same outcome.
+    pub async fn submit_authentication_result(
+        &self,
+        tenant_id: &str,
+        cart_id: &CartId,
+        result: AuthenticationResult,
+    ) -> Result<TransactionResult, FacadeError> {
+        let started = Instant::now();
+        let outcome = self
+            .runner
+            .submit_authentication_result(tenant_id, cart_id, result)
+            .await
+            .map_err(FacadeError::Runner)
+            .and_then(|outcome| outcome.ok_or(FacadeError::NoPendingAuthentication));
+        let status = match &outcome {
+            Ok(r) => checkout_status_label(r),
+            Err(FacadeError::NoPendingAuthentication) => "not_found",
+            Err(_) => "error",
+        };
+        orchestrator_observability::observe_operation(
+            "checkout_authentication_submit",
+            status,
+            started.elapsed().as_secs_f64(),
+        );
+        outcome
     }
 
     pub async fn capture_payment(
@@ -686,6 +793,8 @@ pub enum FacadeError {
     PaymentDelegation(String),
     #[error("this deployment does not offer {0}")]
     NotConfigured(&'static str),
+    #[error("no payment authentication is pending for this checkout")]
+    NoPendingAuthentication,
 }
 
 /// The cart a command addresses, for commands that carry the id in their payload.
@@ -720,6 +829,7 @@ fn checkout_status_label(result: &TransactionResult) -> &'static str {
         TransactionStatus::AuthFailed => "auth_failed",
         TransactionStatus::CommitFailed => "commit_failed",
         TransactionStatus::TimedOut => "timed_out",
+        TransactionStatus::AuthenticationRequired => "authentication_required",
         _ => "unknown",
     }
 }

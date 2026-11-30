@@ -100,7 +100,8 @@ impl IntoResponse for ApiError {
 
 fn orchestrator_error_to_http(e: &FacadeError) -> (StatusCode, &'static str) {
     use orchestrator_api::FacadeError::{
-        Ap2Verification, Authz, IdentityLink, NotConfigured, PaymentDelegation, Runner,
+        Ap2Verification, Authz, IdentityLink, NoPendingAuthentication, NotConfigured,
+        PaymentDelegation, Runner,
     };
     use orchestrator_runtime::RunnerError;
     match e {
@@ -112,6 +113,7 @@ fn orchestrator_error_to_http(e: &FacadeError) -> (StatusCode, &'static str) {
         IdentityLink(_) => (StatusCode::BAD_REQUEST, "IDENTITY_LINK_ERROR"),
         PaymentDelegation(_) => (StatusCode::BAD_GATEWAY, "PAYMENT_DELEGATION_ERROR"),
         NotConfigured(_) => (StatusCode::NOT_IMPLEMENTED, "NOT_CONFIGURED"),
+        NoPendingAuthentication => (StatusCode::CONFLICT, "NO_PENDING_AUTHENTICATION"),
         Runner(r) => match r {
             RunnerError::Store(_) => (StatusCode::INTERNAL_SERVER_ERROR, "STORE_ERROR"),
             RunnerError::Payment(_) => (StatusCode::UNPROCESSABLE_ENTITY, "PAYMENT_ERROR"),

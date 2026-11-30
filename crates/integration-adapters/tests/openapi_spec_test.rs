@@ -358,6 +358,7 @@ fn transaction_result(full: bool) -> TransactionResult {
         audit_trail_id: full.then(|| "audit_1".to_string()),
         payment_state: PaymentState::Captured,
         order_id: full.then(|| "order_1".to_string()),
+        authentication: None,
     }
 }
 

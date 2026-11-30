@@ -38,4 +38,13 @@ pub enum CartStreamEvent {
     },
     CheckoutReady,
     Cancelled,
+    /// Checkout paused: the payment provider asked for 3DS2 authentication.
+    PaymentAuthenticationRequired {
+        transaction_id: String,
+        authentication_id: String,
+    },
+    /// The paused checkout resumed with this authentication outcome (or `expired`).
+    PaymentAuthenticationResolved {
+        outcome: String,
+    },
 }

@@ -1,5 +1,8 @@
 //! Orchestration runner: cart lifecycle + checkout execution.
 
+use crate::authentication::{
+    CheckoutAuthenticationRecord, CheckoutAuthenticationStore, InMemoryCheckoutAuthenticationStore,
+};
 use crate::commit::InMemoryCommitStore;
 use crate::effects::{DeadLetter, InMemoryMandateDedupeStore, InboxDedupe, Outbox, OutboxMessage};
 use crate::events::CartStreamEvent;
@@ -16,13 +19,14 @@ use crate::webhooks::{InMemoryWebhookStore, WebhookRegistration, WebhookStore};
 use orchestrator_core::contract::{PaymentState, *};
 use orchestrator_core::policy::{PolicyCheckResult, PolicyEngine};
 use orchestrator_core::state_machine::{
-    next_cart_state, next_checkout_state, terminal_status, CartEvent, CartState, CheckoutEvent,
-    CheckoutState,
+    next_cart_state, next_checkout_state, paused_status, terminal_status, CartEvent, CartState,
+    CheckoutEvent, CheckoutState,
 };
 use orchestrator_core::validation::{validate_cart_command, validate_checkout_request};
 use provider_contracts::{
-    CatalogProvider, FulfillmentProvider, FulfillmentQuoteRequest, GeoProvider,
-    PaymentOperationResult, PaymentProvider, PricingProvider, ReceiptProvider, TaxProvider,
+    AuthResult, AuthenticationStatus, AuthorizeOutcome, CatalogProvider, FulfillmentProvider,
+    FulfillmentQuoteRequest, GeoProvider, PaymentOperationResult, PaymentProvider, PricingProvider,
+    ReceiptProvider, TaxProvider,
 };
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -120,9 +124,15 @@ pub struct Runner {
     payment_state_store: Arc<dyn PaymentStateStore>,
     mandate_dedupe_store: Arc<dyn MandateDedupeStore>,
     webhook_store: Arc<dyn WebhookStore>,
+    authentication_store: Arc<dyn CheckoutAuthenticationStore>,
+    /// How long a checkout may wait on 3DS2 authentication before it times out.
+    authentication_ttl: Duration,
     policy: PolicyEngine,
     outbox_deliverer: Option<Arc<dyn OutboxDeliverer>>,
 }
+
+/// Default time a buyer has to finish 3DS2 authentication.
+pub const DEFAULT_AUTHENTICATION_TTL: Duration = Duration::from_secs(15 * 60);
 
 impl Runner {
     /// Create a runner with in-memory stores (for tests and development).
@@ -141,8 +151,15 @@ impl Runner {
             Arc::new(InMemoryPaymentStateStore::default()),
             Arc::new(InMemoryMandateDedupeStore::default()),
             Arc::new(InMemoryWebhookStore::default()),
+            Arc::new(InMemoryCheckoutAuthenticationStore::default()),
             None,
         )
+    }
+
+    /// Change how long a checkout may wait on 3DS2 authentication.
+    pub fn with_authentication_ttl(mut self, ttl: Duration) -> Self {
+        self.authentication_ttl = ttl;
+        self
     }
 
     /// Route fulfillment rating to a provider instead of the built-in static rate table.
@@ -171,6 +188,8 @@ impl Runner {
             payment_state_store: stores.payment_state_store(),
             mandate_dedupe_store: stores.mandate_dedupe_store(),
             webhook_store: stores.webhook_store(),
+            authentication_store: stores.authentication_store(),
+            authentication_ttl: DEFAULT_AUTHENTICATION_TTL,
             policy,
             outbox_deliverer: None,
         })
@@ -196,6 +215,8 @@ impl Runner {
             payment_state_store: stores.payment_state_store(),
             mandate_dedupe_store: stores.mandate_dedupe_store(),
             webhook_store: stores.webhook_store(),
+            authentication_store: stores.authentication_store(),
+            authentication_ttl: DEFAULT_AUTHENTICATION_TTL,
             policy,
             outbox_deliverer: None,
         })
@@ -216,6 +237,7 @@ impl Runner {
         payment_state_store: Arc<dyn PaymentStateStore>,
         mandate_dedupe_store: Arc<dyn MandateDedupeStore>,
         webhook_store: Arc<dyn WebhookStore>,
+        authentication_store: Arc<dyn CheckoutAuthenticationStore>,
         outbox_deliverer: Option<Arc<dyn OutboxDeliverer>>,
     ) -> Self {
         Self {
@@ -231,6 +253,8 @@ impl Runner {
             payment_state_store,
             mandate_dedupe_store,
             webhook_store,
+            authentication_store,
+            authentication_ttl: DEFAULT_AUTHENTICATION_TTL,
             policy,
             outbox_deliverer,
         }
@@ -530,6 +554,16 @@ impl Runner {
         &self,
         request: CheckoutRequest,
     ) -> Result<TransactionResult, RunnerError> {
+        self.execute_checkout_for_instrument(request, None).await
+    }
+
+    /// [`Self::execute_checkout`], naming the protocol-level payment instrument
+    /// the token came from, so a 3DS2 pause can point back at it (UCP actions).
+    pub async fn execute_checkout_for_instrument(
+        &self,
+        request: CheckoutRequest,
+        payment_instrument_id: Option<String>,
+    ) -> Result<TransactionResult, RunnerError> {
         let validation = validate_checkout_request(&request);
         if !validation.valid {
             return Err(RunnerError::Validation(validation.errors));
@@ -557,16 +591,7 @@ impl Runner {
             }
         };
 
-        for line in &cart.lines {
-            self.reservation_store
-                .reserve(
-                    request.cart_id,
-                    line.item_id.clone(),
-                    line.quantity,
-                    Duration::from_secs(300),
-                )
-                .await?;
-        }
+        self.reserve_cart_lines(&request, &cart).await?;
 
         let mut checkout_state = CheckoutState::Received;
         checkout_state = next_checkout_state(checkout_state, CheckoutEvent::ValidatePassed)
@@ -584,19 +609,14 @@ impl Runner {
             let result = TransactionResult {
                 transaction_id: format!("txn_{}", Uuid::new_v4()),
                 status: TransactionStatus::Rejected,
-                totals_breakdown: TotalsBreakdown {
-                    subtotal_minor: cart.subtotal_minor,
-                    tax_minor: cart.tax_minor,
-                    discount_minor: cart.discount_minor,
-                    fulfillment_minor: cart.fulfillment_minor,
-                    total_minor: cart.total_minor,
-                },
+                totals_breakdown: totals_of(&cart),
                 payment_reference: None,
                 receipt_payload: None,
                 correlation_id: Uuid::new_v4(),
                 audit_trail_id: Some(errors.join(";")),
                 payment_state: PaymentState::Failed,
                 order_id: None,
+                authentication: None,
             };
             self.reservation_store.release_cart(request.cart_id).await?;
             self.idempotency
@@ -608,40 +628,381 @@ impl Runner {
             return Ok(result);
         }
 
-        let auth = self.providers.payment.authorize(&request).await?;
+        let auth = match self
+            .providers
+            .payment
+            .authorize_with_authentication(&request)
+            .await?
+        {
+            AuthorizeOutcome::Completed(auth) => auth,
+            AuthorizeOutcome::AuthenticationRequired(authentication)
+                if self.providers.payment.supports_authentication() =>
+            {
+                return self
+                    .pause_for_authentication(
+                        request,
+                        &cart,
+                        checkout_state,
+                        idempotency_key,
+                        PaymentAuthentication {
+                            payment_instrument_id,
+                            ..*authentication
+                        },
+                    )
+                    .await;
+            }
+            AuthorizeOutcome::AuthenticationRequired(authentication) => {
+                // A provider that asks for step-up without declaring it cannot be
+                // resumed: decline rather than leave the buyer stuck.
+                orchestrator_observability::incr("payment_authentication_unsupported_total");
+                AuthResult {
+                    authorized: false,
+                    reference: authentication.authentication_id,
+                }
+            }
+        };
         if !auth.authorized {
-            let failed = TransactionResult {
-                transaction_id: format!("txn_{}", Uuid::new_v4()),
-                status: TransactionStatus::AuthFailed,
-                totals_breakdown: TotalsBreakdown {
-                    subtotal_minor: cart.subtotal_minor,
-                    tax_minor: cart.tax_minor,
-                    discount_minor: cart.discount_minor,
-                    fulfillment_minor: cart.fulfillment_minor,
-                    total_minor: cart.total_minor,
-                },
-                payment_reference: Some(auth.reference),
-                receipt_payload: None,
-                correlation_id: Uuid::new_v4(),
-                audit_trail_id: None,
-                payment_state: PaymentState::Failed,
-                order_id: None,
-            };
-            self.reservation_store.release_cart(request.cart_id).await?;
-            self.idempotency
-                .complete(idempotency_key, failed.clone())
-                .await?;
-            self.payment_state_store
-                .put(failed.transaction_id.clone(), failed.payment_state)
+            return self
+                .fail_checkout(
+                    &request,
+                    &cart,
+                    idempotency_key,
+                    TransactionStatus::AuthFailed,
+                    Some(auth.reference),
+                )
                 .await;
-            return Ok(failed);
         }
 
         checkout_state = next_checkout_state(checkout_state, CheckoutEvent::PaymentAuthorized)
             .ok_or(RunnerError::InvalidStateTransition)?;
+        self.finish_authorized_checkout(
+            &request,
+            &cart,
+            checkout_state,
+            auth.reference,
+            idempotency_key,
+        )
+        .await
+    }
+
+    /// Where the 3DS2 checkout of `cart_id` stands for `tenant_id`, resuming it
+    /// first when the provider has finished the authentication. `None` when the
+    /// cart has no 3DS2 checkout on record for that tenant.
+    pub async fn checkout_outcome(
+        &self,
+        tenant_id: &str,
+        cart_id: &CartId,
+    ) -> Result<Option<TransactionResult>, RunnerError> {
+        let Some(record) = self.authentication_record(tenant_id, cart_id).await else {
+            return Ok(None);
+        };
+        if record.outcome.status != TransactionStatus::AuthenticationRequired {
+            return Ok(Some(record.outcome));
+        }
+        self.resume_authentication(record, None).await.map(Some)
+    }
+
+    /// Resume the paused checkout of `cart_id` with a result the agent obtained
+    /// itself (ACP delegate authentication). `None` when nothing is paused there.
+    /// A checkout that already resumed returns its outcome unchanged.
+    pub async fn submit_authentication_result(
+        &self,
+        tenant_id: &str,
+        cart_id: &CartId,
+        result: AuthenticationResult,
+    ) -> Result<Option<TransactionResult>, RunnerError> {
+        let Some(record) = self.authentication_record(tenant_id, cart_id).await else {
+            return Ok(None);
+        };
+        if record.outcome.status != TransactionStatus::AuthenticationRequired {
+            return Ok(Some(record.outcome));
+        }
+        self.resume_authentication(record, Some(result))
+            .await
+            .map(Some)
+    }
+
+    async fn authentication_record(
+        &self,
+        tenant_id: &str,
+        cart_id: &CartId,
+    ) -> Option<CheckoutAuthenticationRecord> {
+        self.authentication_store
+            .get(cart_id)
+            .await
+            .filter(|record| record.request.tenant_id == tenant_id)
+    }
+
+    async fn reserve_cart_lines(
+        &self,
+        request: &CheckoutRequest,
+        cart: &CartProjection,
+    ) -> Result<(), RunnerError> {
+        for line in &cart.lines {
+            self.reservation_store
+                .reserve(
+                    request.cart_id,
+                    line.item_id.clone(),
+                    line.quantity,
+                    Duration::from_secs(300),
+                )
+                .await?;
+        }
+        Ok(())
+    }
+
+    /// Stop at `AuthenticationPending`: record the pause, answer the idempotency
+    /// key with it (so a retry returns the pending step-up), keep the reservation.
+    async fn pause_for_authentication(
+        &self,
+        request: CheckoutRequest,
+        cart: &CartProjection,
+        checkout_state: CheckoutState,
+        idempotency_key: IdempotencyKey,
+        authentication: PaymentAuthentication,
+    ) -> Result<TransactionResult, RunnerError> {
+        let state = next_checkout_state(checkout_state, CheckoutEvent::AuthenticationRequired)
+            .ok_or(RunnerError::InvalidStateTransition)?;
+        let authentication_id = authentication.authentication_id.clone();
+        let result = TransactionResult {
+            transaction_id: format!("txn_{}", Uuid::new_v4()),
+            status: paused_status(state).ok_or(RunnerError::InvalidStateTransition)?,
+            totals_breakdown: totals_of(cart),
+            payment_reference: None,
+            receipt_payload: None,
+            correlation_id: Uuid::new_v4(),
+            audit_trail_id: None,
+            payment_state: PaymentState::AuthenticationPending,
+            order_id: None,
+            authentication: Some(Box::new(authentication)),
+        };
+        let cart_id = request.cart_id;
+        self.authentication_store
+            .put(CheckoutAuthenticationRecord {
+                request,
+                outcome: result.clone(),
+                started_at: jiff::Timestamp::now().as_second(),
+            })
+            .await?;
+        self.event_store
+            .append_cart_event(
+                cart_id,
+                CartStreamEvent::PaymentAuthenticationRequired {
+                    transaction_id: result.transaction_id.clone(),
+                    authentication_id,
+                },
+            )
+            .await?;
+        self.idempotency
+            .complete(idempotency_key, result.clone())
+            .await?;
+        self.payment_state_store
+            .put(result.transaction_id.clone(), result.payment_state)
+            .await;
+        orchestrator_observability::incr("payment_authentication_challenges_total");
+        Ok(result)
+    }
+
+    /// Finish a paused checkout: authorize with the authentication result, or
+    /// fail it. One resume at a time per checkout, across replicas: the resume is
+    /// claimed through the idempotency store under a key derived from the
+    /// checkout's own, and a concurrent caller sees the pause until it lands.
+    async fn resume_authentication(
+        &self,
+        record: CheckoutAuthenticationRecord,
+        supplied: Option<AuthenticationResult>,
+    ) -> Result<TransactionResult, RunnerError> {
+        let request = &record.request;
+        let idempotency_key = IdempotencyKey::from_parts(
+            request.tenant_id.clone(),
+            request.merchant_id.clone(),
+            request.idempotency_key.clone(),
+        );
+        let resume_key = IdempotencyKey::from_parts(
+            request.tenant_id.clone(),
+            request.merchant_id.clone(),
+            format!("{}#authentication", request.idempotency_key),
+        );
+        match self.idempotency.claim(&resume_key).await? {
+            Some(IdempotencyState::Completed(result)) => return Ok(result),
+            Some(IdempotencyState::InFlight) => return Ok(record.outcome),
+            None => {}
+        }
+        let resumed = self
+            .settle_authentication(&record, supplied, idempotency_key)
+            .await;
+        let (result, label) = match resumed {
+            Ok(Some(settled)) => settled,
+            Ok(None) => {
+                self.idempotency.release(&resume_key).await?;
+                return Ok(record.outcome);
+            }
+            Err(error) => {
+                self.idempotency.release(&resume_key).await?;
+                return Err(error);
+            }
+        };
+        self.idempotency
+            .complete(resume_key, result.clone())
+            .await?;
+        self.authentication_store
+            .put(CheckoutAuthenticationRecord {
+                outcome: result.clone(),
+                ..record.clone()
+            })
+            .await?;
+        self.event_store
+            .append_cart_event(
+                request.cart_id,
+                CartStreamEvent::PaymentAuthenticationResolved {
+                    outcome: label.to_string(),
+                },
+            )
+            .await?;
+        let waited = (jiff::Timestamp::now().as_second() - record.started_at).max(0);
+        orchestrator_observability::incr(&format!("payment_authentication_outcome_{label}_total"));
+        orchestrator_observability::observe_operation(
+            "payment_authentication",
+            label,
+            waited as f64,
+        );
+        Ok(result)
+    }
+
+    /// The final outcome of a paused checkout and the authentication outcome
+    /// label it is counted under, or `None` while the provider is still waiting
+    /// on the buyer.
+    async fn settle_authentication(
+        &self,
+        record: &CheckoutAuthenticationRecord,
+        supplied: Option<AuthenticationResult>,
+        idempotency_key: IdempotencyKey,
+    ) -> Result<Option<(TransactionResult, &'static str)>, RunnerError> {
+        let request = &record.request;
+        let authentication = record
+            .outcome
+            .authentication
+            .as_ref()
+            .ok_or(RunnerError::InvalidStateTransition)?;
+        let cart = self
+            .event_store
+            .get_cart_snapshot(&request.cart_id)
+            .await
+            .ok_or(RunnerError::CartNotFound)?;
+
+        let waited = jiff::Timestamp::now().as_second() - record.started_at;
+        if waited >= self.authentication_ttl.as_secs() as i64 {
+            let state =
+                next_checkout_state(CheckoutState::AuthenticationPending, CheckoutEvent::Timeout)
+                    .ok_or(RunnerError::InvalidStateTransition)?;
+            let status = terminal_status(state).ok_or(RunnerError::InvalidStateTransition)?;
+            let failed = self
+                .fail_checkout(request, &cart, idempotency_key, status, None)
+                .await?;
+            return Ok(Some((failed, "expired")));
+        }
+
+        let result = match supplied {
+            Some(result) => result,
+            None => match self
+                .providers
+                .payment
+                .authentication_status(&authentication.authentication_id)
+                .await?
+            {
+                AuthenticationStatus::Pending => return Ok(None),
+                AuthenticationStatus::Completed(result) => result,
+            },
+        };
+        let label = result.outcome.as_str();
+
+        // The buyer authenticated the amount they were shown. A cart that has
+        // changed since is not charged on the strength of that authentication.
+        let unchanged = cart.version == request.cart_version
+            && cart.total_minor == request.payment_intent.amount_minor;
+        if !unchanged {
+            orchestrator_observability::incr("payment_authentication_cart_changed_total");
+        }
+        let auth = if result.outcome.permits_authorization() && unchanged {
+            Some(
+                self.providers
+                    .payment
+                    .authorize_authenticated(request, &authentication.authentication_id, &result)
+                    .await?,
+            )
+        } else {
+            None
+        };
+        let Some(auth) = auth.filter(|auth| auth.authorized) else {
+            let state = next_checkout_state(
+                CheckoutState::AuthenticationPending,
+                CheckoutEvent::PaymentFailed,
+            )
+            .ok_or(RunnerError::InvalidStateTransition)?;
+            let status = terminal_status(state).ok_or(RunnerError::InvalidStateTransition)?;
+            let failed = self
+                .fail_checkout(request, &cart, idempotency_key, status, None)
+                .await?;
+            return Ok(Some((failed, label)));
+        };
+
+        self.reserve_cart_lines(request, &cart).await?;
+        let state = next_checkout_state(
+            CheckoutState::AuthenticationPending,
+            CheckoutEvent::PaymentAuthorized,
+        )
+        .ok_or(RunnerError::InvalidStateTransition)?;
+        let completed = self
+            .finish_authorized_checkout(request, &cart, state, auth.reference, idempotency_key)
+            .await?;
+        Ok(Some((completed, label)))
+    }
+
+    /// Settle a checkout that will not be paid: release the reservation and
+    /// answer the idempotency key with the failure.
+    async fn fail_checkout(
+        &self,
+        request: &CheckoutRequest,
+        cart: &CartProjection,
+        idempotency_key: IdempotencyKey,
+        status: TransactionStatus,
+        payment_reference: Option<String>,
+    ) -> Result<TransactionResult, RunnerError> {
+        let failed = TransactionResult {
+            transaction_id: format!("txn_{}", Uuid::new_v4()),
+            status,
+            totals_breakdown: totals_of(cart),
+            payment_reference,
+            receipt_payload: None,
+            correlation_id: Uuid::new_v4(),
+            audit_trail_id: None,
+            payment_state: PaymentState::Failed,
+            order_id: None,
+            authentication: None,
+        };
+        self.reservation_store.release_cart(request.cart_id).await?;
+        self.idempotency
+            .complete(idempotency_key, failed.clone())
+            .await?;
+        self.payment_state_store
+            .put(failed.transaction_id.clone(), failed.payment_state)
+            .await;
+        Ok(failed)
+    }
+
+    /// Commit, capture, place the order and generate the receipt for a checkout
+    /// whose payment is authorized (`checkout_state` is `PaymentAuthorized`).
+    async fn finish_authorized_checkout(
+        &self,
+        request: &CheckoutRequest,
+        cart: &CartProjection,
+        checkout_state: CheckoutState,
+        payment_reference: String,
+        idempotency_key: IdempotencyKey,
+    ) -> Result<TransactionResult, RunnerError> {
         let committed = self
             .commit_store
-            .commit(request.cart_id, Some(auth.reference.clone()))
+            .commit(request.cart_id, Some(payment_reference))
             .await?;
         let capture = self
             .providers
@@ -654,7 +1015,7 @@ impl Runner {
                 idempotency_key: request.idempotency_key.clone(),
             })
             .await?;
-        checkout_state = next_checkout_state(checkout_state, CheckoutEvent::Committed)
+        let checkout_state = next_checkout_state(checkout_state, CheckoutEvent::Committed)
             .ok_or(RunnerError::InvalidStateTransition)?;
 
         let order_id = format!("ord_{}", Uuid::new_v4());
@@ -668,13 +1029,7 @@ impl Runner {
                 currency: request.currency.clone(),
                 permalink_url: format!("/orders/{}", order_id),
                 line_items: cart.lines.clone(),
-                totals: TotalsBreakdown {
-                    subtotal_minor: cart.subtotal_minor,
-                    tax_minor: cart.tax_minor,
-                    discount_minor: cart.discount_minor,
-                    fulfillment_minor: cart.fulfillment_minor,
-                    total_minor: cart.total_minor,
-                },
+                totals: totals_of(cart),
                 events: vec![OrderEvent {
                     id: format!("evt_{}", Uuid::new_v4()),
                     event_type: "created".to_string(),
@@ -697,13 +1052,7 @@ impl Runner {
                 .ok_or(RunnerError::InvalidStateTransition)?,
             )
             .ok_or(RunnerError::InvalidStateTransition)?,
-            totals_breakdown: TotalsBreakdown {
-                subtotal_minor: cart.subtotal_minor,
-                tax_minor: cart.tax_minor,
-                discount_minor: cart.discount_minor,
-                fulfillment_minor: cart.fulfillment_minor,
-                total_minor: cart.total_minor,
-            },
+            totals_breakdown: totals_of(cart),
             payment_reference: committed.payment_reference,
             receipt_payload: None,
             correlation_id: Uuid::new_v4(),
@@ -714,9 +1063,10 @@ impl Runner {
                 PaymentState::Failed
             },
             order_id: Some(order_id.clone()),
+            authentication: None,
         };
 
-        let receipt = self.providers.receipt.generate(&cart, &result).await?;
+        let receipt = self.providers.receipt.generate(cart, &result).await?;
         result.receipt_payload = Some(receipt.content);
         self.reservation_store
             .finalize_cart(request.cart_id)
@@ -1247,6 +1597,16 @@ impl Runner {
 /// There is no real checkout request at this point, so the cart itself supplies
 /// the tenant, merchant and destination. Passing blanks here would hide the cart's
 /// shipping country from the provider and quietly allow blocked destinations.
+fn totals_of(cart: &CartProjection) -> TotalsBreakdown {
+    TotalsBreakdown {
+        subtotal_minor: cart.subtotal_minor,
+        tax_minor: cart.tax_minor,
+        discount_minor: cart.discount_minor,
+        fulfillment_minor: cart.fulfillment_minor,
+        total_minor: cart.total_minor,
+    }
+}
+
 fn geo_check_request(cart: &CartProjection) -> CheckoutRequest {
     CheckoutRequest {
         tenant_id: cart.tenant_id.clone().unwrap_or_default(),

@@ -61,6 +61,8 @@ pub enum CheckoutState {
     Priced,
     Taxed,
     GeoChecked,
+    /// Paused: the payment provider asked for 3DS2 authentication.
+    AuthenticationPending,
     PaymentAuthorized,
     Committed,
     ReceiptGenerated,
@@ -78,6 +80,7 @@ pub enum CheckoutEvent {
     PriceResolved,
     TaxResolved,
     GeoValidated,
+    AuthenticationRequired,
     PaymentAuthorized,
     Committed,
     ReceiptGenerated,
@@ -97,6 +100,9 @@ pub fn next_checkout_state(current: CheckoutState, event: CheckoutEvent) -> Opti
         (S::Priced, E::TaxResolved) => Some(S::Taxed),
         (S::Taxed, E::GeoValidated) => Some(S::GeoChecked),
         (S::GeoChecked, E::PaymentAuthorized) => Some(S::PaymentAuthorized),
+        (S::GeoChecked, E::AuthenticationRequired) => Some(S::AuthenticationPending),
+        (S::AuthenticationPending, E::PaymentAuthorized) => Some(S::PaymentAuthorized),
+        (S::AuthenticationPending, E::PaymentFailed) => Some(S::AuthFailed),
         (S::PaymentAuthorized, E::Committed) => Some(S::Committed),
         (S::Committed, E::ReceiptGenerated) => Some(S::ReceiptGenerated),
         (S::ReceiptGenerated, E::Complete) => Some(S::Completed),
@@ -117,6 +123,15 @@ pub fn terminal_status(state: CheckoutState) -> Option<TransactionStatus> {
         CheckoutState::AuthFailed => Some(TransactionStatus::AuthFailed),
         CheckoutState::CommitFailed => Some(TransactionStatus::CommitFailed),
         CheckoutState::TimedOut => Some(TransactionStatus::TimedOut),
+        _ => None,
+    }
+}
+
+/// Status reported for a checkout that stopped without reaching a terminal
+/// state: only the 3DS2 pause qualifies.
+pub fn paused_status(state: CheckoutState) -> Option<TransactionStatus> {
+    match state {
+        CheckoutState::AuthenticationPending => Some(TransactionStatus::AuthenticationRequired),
         _ => None,
     }
 }
@@ -147,5 +162,39 @@ mod tests {
             Some(TransactionStatus::AuthFailed)
         );
         assert_eq!(terminal_status(CheckoutState::Validated), None);
+    }
+
+    #[test]
+    fn authentication_pauses_checkout_and_resumes_to_authorization_or_failure() {
+        let paused = next_checkout_state(
+            CheckoutState::GeoChecked,
+            CheckoutEvent::AuthenticationRequired,
+        )
+        .expect("pause");
+        assert_eq!(paused, CheckoutState::AuthenticationPending);
+        assert_eq!(terminal_status(paused), None);
+        assert_eq!(
+            paused_status(paused),
+            Some(TransactionStatus::AuthenticationRequired)
+        );
+        assert_eq!(
+            next_checkout_state(paused, CheckoutEvent::PaymentAuthorized),
+            Some(CheckoutState::PaymentAuthorized)
+        );
+        assert_eq!(
+            next_checkout_state(paused, CheckoutEvent::PaymentFailed),
+            Some(CheckoutState::AuthFailed)
+        );
+        assert_eq!(
+            next_checkout_state(paused, CheckoutEvent::Timeout),
+            Some(CheckoutState::TimedOut)
+        );
+        assert_eq!(
+            next_checkout_state(
+                CheckoutState::Validated,
+                CheckoutEvent::AuthenticationRequired
+            ),
+            None
+        );
     }
 }
