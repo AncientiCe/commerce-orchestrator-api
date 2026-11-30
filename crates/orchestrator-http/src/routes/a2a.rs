@@ -1,4 +1,4 @@
-//! A2A 1.0: the Agent Card and the HTTP+JSON protocol binding.
+//! A2A 1.0: the Agent Card and the HTTP+JSON and JSON-RPC protocol bindings.
 //!
 //! The orchestrator's skills are synchronous commerce operations, so
 //! `SendMessage` answers with an agent `Message` rather than a `Task`: the
@@ -13,6 +13,11 @@
 //! operation as `SendMessage` and sends its reply as one SSE event. Failures
 //! are found before the stream opens and answered as ordinary error responses,
 //! because A2A 1.0 defines no in-stream error event for HTTP+JSON.
+//!
+//! The JSON-RPC endpoint serves A2A 1.0 method names (`SendMessage`, ...) to
+//! clients sending `A2A-Version: 1.0`, and the A2A 0.3 methods (`message/send`,
+//! ...) with 0.3 message shapes (`kind`, `role: user|agent`) to clients sending
+//! no version, which is what UCP's A2A checkout binding is written against.
 
 use std::convert::Infallible;
 use std::time::Instant;
@@ -34,10 +39,19 @@ use crate::state::AppState;
 
 /// The only A2A version this binding speaks (`Major.Minor`, per A2A 1.0).
 const A2A_BINDING_VERSION: &str = "1.0";
+/// The A2A version a request without `A2A-Version` speaks.
+const A2A_LEGACY_VERSION: &str = "0.3";
 const A2A_MEDIA_TYPE: &str = "application/a2a+json";
 const A2A_ERROR_DOMAIN: &str = "a2a-protocol.org";
 /// Label of the `orchestrator_open_streams` gauge for A2A message streams.
 const MESSAGE_STREAM: &str = "a2a_message_stream";
+const PARSE_ERROR: i64 = -32700;
+const INVALID_REQUEST: i64 = -32600;
+const METHOD_NOT_FOUND: i64 = -32601;
+const INVALID_PARAMS: i64 = -32602;
+const INTERNAL_ERROR: i64 = -32603;
+/// Implementation-defined JSON-RPC server error, for orchestrator refusals.
+const SERVER_ERROR: i64 = -32000;
 const IDENTITY_CAPABILITIES: &[&str] = &[
     "dev.ucp.identity.linking",
     "dev.ucp.common.identity_linking",
@@ -83,11 +97,23 @@ pub async fn agent_card(State(state): State<AppState>) -> impl IntoResponse {
         "name": "Commerce Orchestrator",
         "description": "Cart, checkout, order and identity operations over a merchant's \
                         commerce providers, with UCP, ACP, AP2 and MPP support.",
-        "supportedInterfaces": [{
-            "url": format!("{base}/api/v1/a2a"),
-            "protocolBinding": "HTTP+JSON",
-            "protocolVersion": A2A_BINDING_VERSION,
-        }],
+        "supportedInterfaces": [
+            {
+                "url": format!("{base}/api/v1/a2a"),
+                "protocolBinding": "HTTP+JSON",
+                "protocolVersion": A2A_BINDING_VERSION,
+            },
+            {
+                "url": format!("{base}/api/v1/a2a/jsonrpc"),
+                "protocolBinding": "JSONRPC",
+                "protocolVersion": A2A_BINDING_VERSION,
+            },
+            {
+                "url": format!("{base}/api/v1/a2a/jsonrpc"),
+                "protocolBinding": "JSONRPC",
+                "protocolVersion": A2A_LEGACY_VERSION,
+            },
+        ],
         "version": env!("CARGO_PKG_VERSION"),
         "documentationUrl":
             "https://github.com/AncientiCe/commerce-orchestrator-api/blob/main/docs/consumption-guide.md",
@@ -126,24 +152,51 @@ pub(crate) struct A2aError {
     reason: String,
     domain: &'static str,
     message: String,
+    /// The JSON-RPC error code (A2A 1.0 §5.4).
+    rpc_code: i64,
 }
 
 impl A2aError {
-    fn protocol(status: StatusCode, reason: &str, message: impl Into<String>) -> Self {
+    fn protocol(
+        status: StatusCode,
+        reason: &str,
+        rpc_code: i64,
+        message: impl Into<String>,
+    ) -> Self {
         Self {
             status,
             reason: reason.to_string(),
             domain: A2A_ERROR_DOMAIN,
             message: message.into(),
+            rpc_code,
         }
     }
 
     fn invalid_params(message: impl Into<String>) -> Self {
-        Self::protocol(StatusCode::BAD_REQUEST, "INVALID_PARAMS", message)
+        Self::protocol(
+            StatusCode::BAD_REQUEST,
+            "INVALID_PARAMS",
+            INVALID_PARAMS,
+            message,
+        )
     }
 
     fn unsupported_operation(message: impl Into<String>) -> Self {
-        Self::protocol(StatusCode::BAD_REQUEST, "UNSUPPORTED_OPERATION", message)
+        Self::protocol(
+            StatusCode::BAD_REQUEST,
+            "UNSUPPORTED_OPERATION",
+            -32004,
+            message,
+        )
+    }
+
+    fn method_not_found(method: &str) -> Self {
+        Self::protocol(
+            StatusCode::BAD_REQUEST,
+            "METHOD_NOT_FOUND",
+            METHOD_NOT_FOUND,
+            format!("method not found: {method}"),
+        )
     }
 
     fn task_not_found(task_id: &str) -> Self {
@@ -151,6 +204,7 @@ impl A2aError {
         Self::protocol(
             StatusCode::NOT_FOUND,
             "TASK_NOT_FOUND",
+            -32001,
             format!("task '{task_id}' not found; this agent replies with messages, not tasks"),
         )
     }
@@ -160,7 +214,42 @@ impl A2aError {
         Self::protocol(
             StatusCode::BAD_REQUEST,
             "PUSH_NOTIFICATION_NOT_SUPPORTED",
+            -32003,
             "this agent creates no tasks, so it sends no push notifications",
+        )
+    }
+
+    fn version_not_supported(version: &str, served: &str) -> Self {
+        orchestrator_observability::incr("a2a_version_unsupported_total");
+        Self::protocol(
+            StatusCode::BAD_REQUEST,
+            "VERSION_NOT_SUPPORTED",
+            -32009,
+            format!(
+                "A2A-Version '{version}' is not supported here; this interface speaks {served}"
+            ),
+        )
+    }
+
+    /// A JSON-RPC error response. Transport refusals (401, 403, 409, 429, 503)
+    /// keep their HTTP status, as UCP's JSON-RPC bindings do; every other error
+    /// travels in a `200`.
+    fn into_rpc(self, id: Value) -> Response {
+        let status = match self.status.as_u16() {
+            401 | 403 | 409 | 429 | 503 => self.status,
+            _ => StatusCode::OK,
+        };
+        a2a_json(
+            status,
+            json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "error": {
+                    "code": self.rpc_code,
+                    "message": self.message,
+                    "data": { "reason": self.reason, "domain": self.domain },
+                }
+            }),
         )
     }
 
@@ -193,6 +282,11 @@ impl From<ApiError> for A2aError {
     fn from(error: ApiError) -> Self {
         let (status, code, message) = error.parts();
         Self {
+            rpc_code: if status.is_server_error() {
+                INTERNAL_ERROR
+            } else {
+                SERVER_ERROR
+            },
             status,
             reason: code,
             domain: "commerce-orchestrator",
@@ -222,7 +316,12 @@ pub async fn post_operation(
     let started = Instant::now();
     let outcome = match version_error(&headers) {
         Some(error) => Err(error),
-        None => send_message(&auth, &state, &body).await,
+        None => match serde_json::from_slice::<Value>(&body) {
+            Ok(request) => send_message(&auth, &state, &request, Dialect::V1).await,
+            Err(error) => Err(A2aError::invalid_params(format!(
+                "body is not JSON: {error}"
+            ))),
+        },
     };
     let status = match &outcome {
         Ok(_) => "success".to_string(),
@@ -236,20 +335,60 @@ pub async fn post_operation(
     }
 }
 
+/// The message shapes of an A2A version.
+#[derive(Clone, Copy)]
+enum Dialect {
+    /// A2A 1.0: `ROLE_USER`/`ROLE_AGENT`, parts named by their content member.
+    V1,
+    /// A2A 0.3: `kind: "message"`, `role: user|agent`, parts with `kind`.
+    V03,
+}
+
+impl Dialect {
+    fn user_role(self) -> &'static str {
+        match self {
+            Dialect::V1 => "ROLE_USER",
+            Dialect::V03 => "user",
+        }
+    }
+
+    /// An agent message carrying `data` in one DataPart.
+    fn agent_message(self, context_id: String, data: Value) -> Value {
+        let message_id = uuid::Uuid::new_v4().to_string();
+        match self {
+            Dialect::V1 => json!({
+                "messageId": message_id,
+                "contextId": context_id,
+                "role": "ROLE_AGENT",
+                "parts": [{ "data": data, "mediaType": "application/json" }],
+            }),
+            Dialect::V03 => json!({
+                "kind": "message",
+                "messageId": message_id,
+                "contextId": context_id,
+                "role": "agent",
+                "parts": [{ "kind": "data", "data": data }],
+            }),
+        }
+    }
+}
+
 /// Run a `SendMessageRequest` and return the agent's reply `Message`.
 async fn send_message(
     auth: &AuthContext,
     state: &AppState,
-    body: &[u8],
+    request: &Value,
+    dialect: Dialect,
 ) -> Result<Value, A2aError> {
-    let request: Value = serde_json::from_slice(body)
-        .map_err(|error| A2aError::invalid_params(format!("body is not JSON: {error}")))?;
     let message = &request["message"];
     if message["messageId"].as_str().is_none_or(str::is_empty) {
         return Err(A2aError::invalid_params("message.messageId is required"));
     }
-    if message["role"] != "ROLE_USER" {
-        return Err(A2aError::invalid_params("message.role must be ROLE_USER"));
+    if message["role"] != dialect.user_role() {
+        return Err(A2aError::invalid_params(format!(
+            "message.role must be {}",
+            dialect.user_role()
+        )));
     }
     if let Some(task_id) = message["taskId"].as_str() {
         return Err(A2aError::task_not_found(task_id));
@@ -288,12 +427,162 @@ async fn send_message(
         .as_str()
         .map(str::to_string)
         .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
-    Ok(json!({
-        "messageId": uuid::Uuid::new_v4().to_string(),
-        "contextId": context_id,
-        "role": "ROLE_AGENT",
-        "parts": [{ "data": data, "mediaType": "application/json" }],
-    }))
+    Ok(dialect.agent_message(context_id, data))
+}
+
+/// A2A 1.0 JSON-RPC methods, answered when the client sends `A2A-Version: 1.0`.
+const V1_METHODS: &[&str] = &[
+    "SendMessage",
+    "SendStreamingMessage",
+    "GetTask",
+    "ListTasks",
+    "CancelTask",
+    "SubscribeToTask",
+    "CreateTaskPushNotificationConfig",
+    "GetTaskPushNotificationConfig",
+    "ListTaskPushNotificationConfigs",
+    "DeleteTaskPushNotificationConfig",
+    "GetExtendedAgentCard",
+];
+
+/// A2A 0.3 JSON-RPC methods, answered when the client sends no `A2A-Version`
+/// (or `0.3`).
+const V03_METHODS: &[&str] = &[
+    "message/send",
+    "message/stream",
+    "tasks/get",
+    "tasks/cancel",
+    "tasks/resubscribe",
+    "tasks/pushNotificationConfig/set",
+    "tasks/pushNotificationConfig/get",
+    "tasks/pushNotificationConfig/list",
+    "tasks/pushNotificationConfig/delete",
+    "agent/getAuthenticatedExtendedCard",
+];
+
+/// POST /api/v1/a2a/jsonrpc — the A2A JSON-RPC binding, one request per POST.
+pub async fn post_jsonrpc(
+    State(state): State<AppState>,
+    auth: Result<AuthContextExtractor, ApiError>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let Ok(request) = serde_json::from_slice::<Value>(&body) else {
+        orchestrator_observability::incr("a2a_jsonrpc_parse_error_total");
+        return A2aError::protocol(
+            StatusCode::BAD_REQUEST,
+            "PARSE_ERROR",
+            PARSE_ERROR,
+            "Parse error",
+        )
+        .into_rpc(Value::Null);
+    };
+    let id = request.get("id").cloned().unwrap_or(Value::Null);
+    let method = request["method"]
+        .as_str()
+        .filter(|_| request["jsonrpc"] == "2.0" && request.get("id").is_some());
+    let Some(method) = method else {
+        return A2aError::protocol(
+            StatusCode::BAD_REQUEST,
+            "INVALID_REQUEST",
+            INVALID_REQUEST,
+            "Invalid Request",
+        )
+        .into_rpc(id);
+    };
+    let metric = if V1_METHODS.contains(&method) || V03_METHODS.contains(&method) {
+        format!(
+            "a2a_jsonrpc_{}",
+            method.replace('/', "_").to_ascii_lowercase()
+        )
+    } else {
+        "a2a_jsonrpc_unknown_method".to_string()
+    };
+    let started = Instant::now();
+    let auth = auth.map(|AuthContextExtractor(auth)| auth);
+    let outcome = dispatch_rpc(&state, auth, &headers, method, &request["params"]).await;
+    let status = match &outcome {
+        Ok(_) => "success".to_string(),
+        Err(error) => error.kind(),
+    };
+    orchestrator_observability::observe_operation(
+        &metric,
+        &status,
+        started.elapsed().as_secs_f64(),
+    );
+    match outcome {
+        Ok(Reply::Result(result)) => a2a_json(
+            StatusCode::OK,
+            json!({ "jsonrpc": "2.0", "id": id, "result": result }),
+        ),
+        Ok(Reply::Stream(result)) => sse(vec![
+            json!({ "jsonrpc": "2.0", "id": id, "result": result }),
+        ]),
+        Err(error) => error.into_rpc(id),
+    }
+}
+
+/// A JSON-RPC result, sent as one response or as a one-event stream.
+enum Reply {
+    Result(Value),
+    Stream(Value),
+}
+
+async fn dispatch_rpc(
+    state: &AppState,
+    auth: Result<AuthContext, ApiError>,
+    headers: &HeaderMap,
+    method: &str,
+    params: &Value,
+) -> Result<Reply, A2aError> {
+    let version = requested_version(headers);
+    let dialect = if V1_METHODS.contains(&method) {
+        if version != A2A_BINDING_VERSION {
+            return Err(A2aError::version_not_supported(
+                version,
+                A2A_BINDING_VERSION,
+            ));
+        }
+        Dialect::V1
+    } else if V03_METHODS.contains(&method) && version == A2A_LEGACY_VERSION {
+        Dialect::V03
+    } else {
+        return Err(A2aError::method_not_found(method));
+    };
+    let auth = auth.map_err(A2aError::from)?;
+    let task_id = || {
+        params["id"]
+            .as_str()
+            .or_else(|| params["taskId"].as_str())
+            .unwrap_or_default()
+            .to_string()
+    };
+    match method {
+        "SendMessage" => {
+            let reply = send_message(&auth, state, params, dialect).await?;
+            Ok(Reply::Result(json!({ "message": reply })))
+        }
+        "SendStreamingMessage" => {
+            let reply = send_message(&auth, state, params, dialect).await?;
+            Ok(Reply::Stream(json!({ "message": reply })))
+        }
+        "message/send" => Ok(Reply::Result(
+            send_message(&auth, state, params, dialect).await?,
+        )),
+        "message/stream" => Ok(Reply::Stream(
+            send_message(&auth, state, params, dialect).await?,
+        )),
+        "GetTask" | "CancelTask" | "SubscribeToTask" | "tasks/get" | "tasks/cancel"
+        | "tasks/resubscribe" => Err(A2aError::task_not_found(&task_id())),
+        "ListTasks" => Ok(Reply::Result(empty_task_list())),
+        "GetExtendedAgentCard" | "agent/getAuthenticatedExtendedCard" => {
+            orchestrator_observability::incr("a2a_extended_agent_card_unsupported_total");
+            Err(A2aError::unsupported_operation(
+                "this agent has no extended agent card",
+            ))
+        }
+        _ => Err(A2aError::push_notifications_not_supported()),
+    }
 }
 
 /// Which skill an envelope asks for, read from its capability and payload.
@@ -390,18 +679,8 @@ pub async fn extended_agent_card(
 /// `1.0` interface does not serve.
 fn version_error(headers: &HeaderMap) -> Option<A2aError> {
     let version = requested_version(headers);
-    if version == A2A_BINDING_VERSION {
-        None
-    } else {
-        orchestrator_observability::incr("a2a_version_unsupported_total");
-        Some(A2aError::protocol(
-            StatusCode::BAD_REQUEST,
-            "VERSION_NOT_SUPPORTED",
-            format!(
-                "A2A-Version '{version}' is not supported; this interface speaks {A2A_BINDING_VERSION}"
-            ),
-        ))
-    }
+    (version != A2A_BINDING_VERSION)
+        .then(|| A2aError::version_not_supported(version, A2A_BINDING_VERSION))
 }
 
 fn requested_version(headers: &HeaderMap) -> &str {
@@ -410,7 +689,7 @@ fn requested_version(headers: &HeaderMap) -> &str {
         .and_then(|v| v.to_str().ok())
         .map(str::trim)
         .filter(|v| !v.is_empty())
-        .unwrap_or("0.3")
+        .unwrap_or(A2A_LEGACY_VERSION)
 }
 
 /// The gRPC status name A2A pairs with an error (A2A 1.0 §5.4).
