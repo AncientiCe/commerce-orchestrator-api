@@ -31,3 +31,6 @@ Desktop.ini
 !.env.example
 *.local
 
+
+# --- impact index cache ---
+.impact/
