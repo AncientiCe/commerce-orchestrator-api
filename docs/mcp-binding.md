@@ -12,13 +12,48 @@ Everything on this page runs through the same `OrchestratorFacade` as the REST a
 
 | Property | Value |
 |---|---|
-| Endpoint | `POST /api/v1/mcp/message` (advertised as `orchestrator.mcp_endpoint` in `/.well-known/ucp`; this is the orchestrator's own tool server. UCP's MCP binding is at `/api/v1/ucp/mcp`, see [below](#ucps-mcp-binding)) |
+| Endpoint | `POST /api/v1/mcp/message` (advertised as `orchestrator.mcp_endpoint` in `/.well-known/ucp`; this is the orchestrator's own tool server. UCP's MCP binding is at `/api/v1/ucp/mcp` and ACP's at `/api/v1/acp/mcp`, see [UCP's](#ucps-mcp-binding) and [ACP's](#acps-mcp-binding) sections) |
 | Payload | JSON-RPC 2.0 request object (`jsonrpc`, `id`, `method`, `params`) |
 | Auth | Same as every other API route: `Authorization: Bearer <token>` |
 | Version header | `MCP-Protocol-Version` |
+| Request headers (`2026-07-28`) | `Mcp-Method` on every request; `Mcp-Name` on `tools/call`, `resources/read` and `prompts/get` |
+| Browser origins | An `Origin` header, when sent, must be listed in `MCP_ALLOWED_ORIGINS` |
 | Content type | `application/json` |
+| `GET` / `DELETE` | `405 Method Not Allowed` (no SSE stream, no sessions) |
 
 There is no SSE or stdio transport. One request, one response.
+
+### Streamable HTTP rules
+
+Every MCP endpoint the orchestrator serves (`/api/v1/mcp/message`, `/api/v1/ucp/mcp`, `/api/v1/acp/mcp`) applies the MCP `2026-07-28` Streamable HTTP rules through one shared check, before authentication and before the endpoint reads the message.
+
+```mermaid
+flowchart TD
+  P[POST] --> O{Origin header?}
+  O -->|absent| V
+  O -->|listed in MCP_ALLOWED_ORIGINS| V
+  O -->|anything else| F["403, JSON-RPC error without id"]
+  V{MCP-Protocol-Version} -->|unsupported value| U["400, -32022 supported / requested"]
+  V -->|absent, but _meta names a version| H["400, -32020"]
+  V -->|absent, 2025-11-25 or 2024-11-05| L[Legacy: served as before]
+  V -->|2026-07-28| M{"Mcp-Method = body method?<br/>Mcp-Name = params.name / uri?<br/>header = _meta version?"}
+  M -->|no| H
+  M -->|yes| D[Dispatch]
+  D --> R["result: resultType, ttlMs, cacheScope<br/>unknown method: 404, -32601<br/>notification: 202, no body"]
+```
+
+**Origin (DNS-rebinding protection).** A request without an `Origin` header is served: agents calling from servers send none, and refusing them would break every non-browser client. A request with an `Origin` is served only when that origin is listed in `MCP_ALLOWED_ORIGINS` (comma-separated `scheme://host[:port]`, compared after lower-casing and dropping default ports). The default list is empty, so a web page that gets a browser to call a local or internal deployment is refused with `403`. Same-origin is not accepted implicitly: under DNS rebinding the attacker's page and the `Host` header carry the same attacker-controlled name, so only an explicit list protects. List the origins of browser-based clients (the MCP Inspector runs at `http://localhost:6274`), or set `MCP_ALLOWED_ORIGINS=*` when a gateway in front already enforces an origin policy.
+
+**Headers.** Under `2026-07-28`:
+
+- `MCP-Protocol-Version` must be a supported version (else `400`, `-32022`, with `data.supported` and `data.requested`) and must match `params._meta["io.modelcontextprotocol/protocolVersion"]` when that is present (else `400`, `-32020`). A body that names a version in `_meta` without sending the header is also `400`, `-32020`.
+- `Mcp-Method` must equal the body's `method` on every request.
+- `Mcp-Name` must equal `params.name` for `tools/call` and `prompts/get`, and `params.uri` for `resources/read`. Values in the `=?base64?…?=` form are decoded before comparing.
+- A missing or different value is `400` with `-32020` (HeaderMismatch), answering the request's `id`. The revision does not define headers for notifications, so a notification is held only to the headers it sends.
+
+**Responses.** Under `2026-07-28` an unknown method is HTTP `404` with `-32601`; every result carries `resultType: "complete"`; `server/discover`, `tools/list` and the other list methods carry `ttlMs: 300000` and `cacheScope: "private"` (results depend on the caller's credentials), and `resources/read` carries `ttlMs: 0`. Notifications get `202` with no body. No `Mcp-Session-Id` is issued, and one sent by a client is ignored.
+
+**Back-compat.** A request whose `MCP-Protocol-Version` is `2025-11-25` or `2024-11-05`, or that carries no version at all (clients older than `2025-06-18`, which the spec lets a server treat as legacy), is served exactly as before: no `Mcp-Method`/`Mcp-Name` requirement, unknown methods stay HTTP `200`, results are not decorated, and `initialize` works. Only the Origin check applies to every client.
 
 ### Authentication and tenancy
 
@@ -54,10 +89,10 @@ Modern clients declare the version per request, either as the `MCP-Protocol-Vers
 }
 ```
 
-Rules the server enforces:
+Rules the server enforces (the header checks are in [Streamable HTTP rules](#streamable-http-rules)):
 
-- If both the header and `_meta` carry a version and they disagree, the request is rejected with `-32600`.
-- An unsupported version returns `-32022` with `data.supported` listing what is accepted, and `data.requested` echoing what you sent.
+- If both the header and `_meta` carry a version and they disagree, the request is rejected with HTTP `400`, `-32020`.
+- An unsupported version returns HTTP `400`, `-32022` with `data.supported` listing what is accepted, and `data.requested` echoing what you sent.
 - Under `2026-07-28`, every result carries `_meta` with `io.modelcontextprotocol/serverInfo` and `io.modelcontextprotocol/protocolVersion`.
 - Under `2026-07-28`, `initialize` is rejected with `-32601`: call `server/discover` instead.
 - A request with no version at all is treated as `2024-11-05` for backward compatibility, except `server/discover`, which implies the modern version.
@@ -71,7 +106,7 @@ flowchart TD
   S -->|yes| U[Use it]
   S -->|no| E["-32022 with supported list"]
   U --> C{header vs _meta agree?}
-  C -->|no| E2["-32600"]
+  C -->|no| E2["400, -32020"]
   C -->|yes| D[Dispatch]
 ```
 
@@ -166,20 +201,24 @@ For pickup, send `"method_type": "pickup"` and include `name` on the destination
 
 ## Errors
 
-Tool and dispatch failures come back as JSON-RPC errors, not as HTTP failures — the transport still returns `200`.
+Tool and dispatch failures come back as JSON-RPC errors with HTTP `200`; transport-rule failures carry their own HTTP status.
 
-| Code | Meaning |
-|---|---|
-| `-32601` | Unknown method, or `initialize` under `2026-07-28` |
-| `-32600` | `MCP-Protocol-Version` header disagrees with `params._meta` |
-| `-32022` | Unsupported protocol version; `data.supported` lists what works |
-| `-32603` | Tool failure: unknown tool, missing argument, or a facade error such as a rejected fulfillment option or a failed provider call |
+| HTTP | Code | Meaning |
+|---|---|---|
+| `404` (`2026-07-28`), `200` (legacy) | `-32601` | Unknown method, or `initialize` under `2026-07-28` |
+| `400` | `-32020` | A required header (`MCP-Protocol-Version`, `Mcp-Method`, `Mcp-Name`) is missing or disagrees with the body |
+| `400` | `-32022` | Unsupported protocol version; `data.supported` lists what works |
+| `403` | `-32600` | `Origin` not allowed (the error has no `id`) |
+| `400` | `-32700` / `-32600` | Body is not JSON / not a JSON-RPC request |
+| `200` | `-32603` | Tool failure: unknown tool, missing argument, or a facade error such as a rejected fulfillment option or a failed provider call |
 
-Transport-level problems (a missing or invalid bearer token, a missing or stale signature) are ordinary HTTP errors and never reach the JSON-RPC layer.
+Other transport-level problems (a missing or invalid bearer token, a missing or stale signature) are ordinary HTTP errors and never reach the JSON-RPC layer.
 
 ## Observability
 
 Every message records `orchestrator_operation_calls_total{operation="mcp_tool_call"}` and the matching latency histogram, split by `success`/`error`, plus a per-tool counter and a counter for the negotiated protocol version. Unsupported version requests increment `mcp_version_unsupported_total`.
+
+Requests refused by the [Streamable HTTP rules](#streamable-http-rules), on any MCP endpoint, increment `mcp_transport_rejected_<reason>_total` with reason `origin`, `unsupported_protocol_version` or `header_mismatch`.
 
 ## MCP registry metadata
 
@@ -188,7 +227,7 @@ Every message records `orchestrator_operation_calls_total{operation="mcp_tool_ca
 - **OCI package**: the published image `ghcr.io/ancientice/commerce-orchestrator-api`, reached at `http://localhost:8080/api/v1/mcp/message` once it runs. Without configuration it starts in development mode against mock providers. The image carries the `io.modelcontextprotocol.server.name` label the registry uses to check ownership.
 - **Remote**: `https://{orchestrator_host}/api/v1/mcp/message` with a bearer token, because every merchant runs its own deployment and there is no shared hosted endpoint.
 
-The registry lists the transport as `streamable-http`: one `POST`, one `application/json` response, and `405` for `GET`.
+The registry lists the transport as `streamable-http`: one `POST`, one `application/json` response, and `405` for `GET` and `DELETE`, following the [Streamable HTTP rules](#streamable-http-rules). The OCI package lists `MCP_ALLOWED_ORIGINS` for clients that run in a browser.
 
 ## UCP's MCP binding
 
@@ -223,6 +262,9 @@ sequenceDiagram
   participant Facade as OrchestratorFacade
   Agent->>MCP: tools/call create_checkout {meta, checkout}
   MCP->>MCP: meta.ucp-agent.profile is a URL?
+  opt UCP_PROFILE_NEGOTIATION lenient or strict
+    MCP->>MCP: fetch or reuse platform profile, intersect capabilities
+  end
   MCP->>Core: run_ucp_create_checkout
   Core->>Facade: create cart, add lines, start checkout
   Facade-->>Core: projection
@@ -286,7 +328,7 @@ Every request carries `meta`:
 }
 ```
 
-The platform profile URL is checked for shape only; it is not fetched, and capabilities are not negotiated against it yet.
+With `UCP_PROFILE_NEGOTIATION` set to `lenient` or `strict`, the platform profile is fetched (HTTPS only), cached, and negotiated exactly as on the REST binding: the result's `ucp.capabilities` lists only capabilities in the intersection. With the default `off`, the profile URL is checked for shape only and not fetched. See [Platform profile negotiation](consumption-guide.md#platform-profile-negotiation-ucp-agent).
 
 ### Results
 
@@ -318,25 +360,142 @@ A result holds the UCP payload twice: as `structuredContent`, and serialized as 
 | Unknown checkout, cart or order | Result; `structuredContent` is a UCP error response: `ucp.status: error`, `messages[0].code: not_found`, `severity: unrecoverable` |
 | Validation or payment failure | Result with a UCP error response, `severity: recoverable` (`payment_failed`, `validation_error`, ...) |
 | `meta["ucp-agent"].profile` missing or not a URL | HTTP `400`, `-32001`, `data.code: invalid_profile_url` |
+| Negotiation enabled, profile not HTTPS or resolving to a private address | HTTP `400`, `-32001`, `data.code: invalid_profile_url` (`strict` only) |
+| Negotiation enabled, profile cannot be fetched | HTTP `424`, `-32001`, `data.code: profile_unreachable` (`strict` only) |
+| Negotiation enabled, profile is not a valid platform profile | HTTP `422`, `-32001`, `data.code: profile_malformed` (`strict` only) |
+| Negotiation enabled, platform's `ucp.version` not supported | HTTP `422`, `-32001`, `data.code: version_unsupported` (`strict` only) |
+| Negotiation enabled, the tool's capability is not in the intersection | Result; `structuredContent` is a UCP error response with `code: capabilities_incompatible` (`strict` only) |
 | Missing argument, missing or non-UUID idempotency key, unknown tool | `-32602` |
 | No or invalid bearer token | HTTP `401`, `-32000` |
 | Another tenant's cart, checkout or order | HTTP `403`, `-32000`, `data.code: TENANT_MISMATCH` (`FORBIDDEN` for orders) |
 | Idempotency key reused for another checkout | HTTP `409`, `-32000`, `data.code: IDEMPOTENCY_CONFLICT` |
 | Server or provider fault | HTTP `5xx`, `-32603` |
-| Unknown method | `-32601` |
-| Unsupported `MCP-Protocol-Version` header | HTTP `400`, `-32600`, `data.supported` |
+| Unknown method | `-32601` (HTTP `404` under `2026-07-28`) |
+| Unsupported `MCP-Protocol-Version` header | HTTP `400`, `-32022`, `data.supported` |
+| Missing or mismatched `Mcp-Method`, `Mcp-Name` or version header | HTTP `400`, `-32020` |
 
 ### Lifecycle
 
-`initialize` answers with the requested `protocolVersion` when it is one of `2026-07-28`, `2025-11-25`, `2024-11-05` (else `2025-11-25`); `ping`, `server/discover`, `tools/list` and `tools/call` work without it. Notifications such as `notifications/initialized` get HTTP `202` with no body. Responses are single JSON bodies; there is no SSE stream.
+`initialize` answers with the requested `protocolVersion` when it is one of `2026-07-28`, `2025-11-25`, `2024-11-05` (else `2025-11-25`); `ping`, `server/discover`, `tools/list` and `tools/call` work without it. Notifications such as `notifications/initialized` get HTTP `202` with no body. Responses are single JSON bodies; there is no SSE stream. The [Streamable HTTP rules](#streamable-http-rules) (Origin, `Mcp-Method`, `Mcp-Name`) apply as on the native endpoint.
 
 ### Metrics
 
-Each tool call records `orchestrator_operation_calls_total` and `orchestrator_operation_latency_seconds` with `operation="ucp_mcp_<tool>"` and `status` set to `success` or the error kind (`not_found`, `tenant_mismatch`, `invalid_params`, `invalid_profile_url`, `idempotency_conflict`, ...). Counters `ucp_mcp_tools_list_total`, `ucp_mcp_initialize_total`, `ucp_mcp_idempotency_conflict_total`, `ucp_mcp_parse_error_total` and `ucp_mcp_version_unsupported_total` cover the rest. Tool calls also increment the same `ucp_cart_*` / `ucp_checkout_*` / `ucp_order_*` counters as the REST binding.
+Each tool call records `orchestrator_operation_calls_total` and `orchestrator_operation_latency_seconds` with `operation="ucp_mcp_<tool>"` and `status` set to `success` or the error kind (`not_found`, `tenant_mismatch`, `invalid_params`, `invalid_profile_url`, `profile_unreachable`, `version_unsupported`, `idempotency_conflict`, ...). Negotiation itself is recorded as `operation="ucp_negotiation_mcp"` (see the consumption guide). Counters `ucp_mcp_tools_list_total`, `ucp_mcp_initialize_total`, `ucp_mcp_idempotency_conflict_total`, `ucp_mcp_parse_error_total` and the shared `mcp_transport_rejected_<reason>_total` cover the rest. Tool calls also increment the same `ucp_cart_*` / `ucp_checkout_*` / `ucp_order_*` counters as the REST binding.
 
-## Relationship to ACP's MCP binding
+## ACP's MCP binding
 
-This is the orchestrator's **own** MCP surface. ACP also defines an MCP transport binding that re-expresses ACP checkout operations as MCP tools with OpenRPC descriptors; that binding is **not implemented** — `/.well-known/acp.json` advertises the REST transport only. See the [conformance matrix](standards/conformance-matrix.md).
+ACP `2026-04-17` defines an MCP transport for checkout ([`spec/2026-04-17/openrpc/openrpc.agentic_checkout.json`](https://github.com/agentic-commerce-protocol/agentic-commerce-protocol/blob/main/spec/2026-04-17/openrpc/openrpc.agentic_checkout.json), [binding](https://github.com/agentic-commerce-protocol/agentic-commerce-protocol/blob/main/docs/mcp-binding.md)). The orchestrator serves it on its own endpoint:
+
+```
+POST /api/v1/acp/mcp
+```
+
+It is separate from the native and UCP servers because ACP has its own error model (every ACP error is `-32000` with the ACP `Error` object in `data`) and an ACP agent should see exactly the five ACP tools. ACP passes the endpoint URL out of band: `/.well-known/acp.json` lists `"transports": ["rest", "mcp"]` but carries no URL, so give agents `https://<host>/api/v1/acp/mcp`.
+
+The tools run the same `run_acp_*` code as the ACP REST binding (`/api/v1/acp/checkout_sessions`, which takes the same `2026-04-17` bodies), so a session created over MCP can be read over REST. Auth, tenancy, RFC 9421 signatures and the [Streamable HTTP rules](#streamable-http-rules) work as on every other MCP endpoint.
+
+```mermaid
+sequenceDiagram
+  participant Agent as ACP agent (MCP client)
+  participant MCP as POST /api/v1/acp/mcp
+  participant Core as run_acp_* (shared with REST)
+  participant Facade as OrchestratorFacade
+  Agent->>MCP: tools/call create_checkout_session {meta.api_version, payload}
+  MCP->>MCP: api_version supported? payload valid against the ACP schema?
+  MCP->>Core: run_acp_create_session
+  Core->>Facade: create cart, add items
+  Facade-->>MCP: projection
+  MCP-->>Agent: result = CheckoutSession (+ structuredContent, content)
+  Agent->>MCP: tools/call complete_checkout_session {meta.idempotency_key, id, payload.payment_data}
+  MCP->>Core: run_acp_complete_session (start checkout if draft)
+  Core->>Facade: execute_checkout (key = idempotency_key)
+  Facade-->>MCP: transaction + order
+  MCP-->>Agent: CheckoutSessionWithOrder {status: completed, order}
+```
+
+### Tools
+
+`tools/list` is generated from the official OpenRPC file. Each tool's `inputSchema` holds `meta`, `id` and `payload` as the OpenRPC params define them, with every referenced ACP schema bundled into the tool's own `$defs` (the binding requires `$ref` targets to be resolved), and its `outputSchema` is the method's result schema.
+
+| Tool | Arguments | Result |
+|---|---|---|
+| `create_checkout_session` | `meta`, `payload` (`CheckoutSessionCreateRequest`: `currency`, `line_items[]` of `{ id }`, `capabilities`) | `CheckoutSession` |
+| `get_checkout_session` | `meta`, `id` | `CheckoutSession` |
+| `update_checkout_session` | `meta`, `id`, `payload` (`CheckoutSessionUpdateRequest`; `line_items[]` replaces the session's items) | `CheckoutSession` |
+| `complete_checkout_session` | `meta`, `id`, `payload` (`CheckoutSessionCompleteRequest`: `payment_data.handler_id`, `payment_data.instrument.credential.token`, optional `buyer`) | `CheckoutSessionWithOrder` (`status: completed`, `order { id, checkout_session_id, permalink_url }`) |
+| `cancel_checkout_session` | `meta`, `id`, optional `payload` (`CancelSessionRequest`) | `CheckoutSession` with `status: canceled` |
+
+ACP's delegate payment API is out of scope for the binding (the ACP spec leaves it to a later proposal); it stays on REST at `/api/v1/acp/delegate_payment`.
+
+**`meta`.** `meta.api_version` (the `API-Version` header) is required and must be `2026-04-17`. `meta.idempotency_key` keys `complete_checkout_session`. Other `meta` fields are accepted and ignored, except `merchant_id`, below.
+
+**Merchant.** ACP payloads name no merchant, so a session belongs to `meta.merchant_id` when sent, else to `UCP_DEFAULT_MERCHANT_ID`. With neither, the call fails with `merchant_required`.
+
+**Items.** An ACP `Item` carries no quantity: each `line_items[]` entry is one unit, so `[{ "id": "sku-1" }, { "id": "sku-1" }]` is a line with quantity 2. Fields of the payload the orchestrator has no backend for (`fulfillment_details`, `selected_fulfillment_options`, `discounts`, `intent_trace`, ...) are validated and then ignored. Purchase-order payments (`payment_data.purchase_order_number`) are refused with `unsupported_payment_method`.
+
+```json
+{
+  "jsonrpc": "2.0",
+  "id": 1,
+  "method": "tools/call",
+  "params": {
+    "name": "create_checkout_session",
+    "arguments": {
+      "meta": { "api_version": "2026-04-17", "idempotency_key": "idem_1" },
+      "payload": { "currency": "usd", "line_items": [{ "id": "demo-tee" }], "capabilities": {} }
+    }
+  }
+}
+```
+
+### Results
+
+ACP returns the `CheckoutSession` itself as the JSON-RPC `result`. MCP clients read tool output from `structuredContent` and `content[]`, so the result carries both views as well:
+
+```json
+{
+  "jsonrpc": "2.0",
+  "id": 1,
+  "result": {
+    "id": "cs_...", "protocol": { "version": "2026-04-17" }, "status": "ready_for_payment",
+    "currency": "usd", "line_items": [...], "totals": [...], "capabilities": {},
+    "fulfillment_options": [], "messages": [], "links": [],
+    "structuredContent": { "id": "cs_...", ... },
+    "content": [{ "type": "text", "text": "{\"id\":\"cs_...\",...}" }]
+  }
+}
+```
+
+Without the two MCP members the result validates against ACP's `CheckoutSession` / `CheckoutSessionWithOrder` schema, and `structuredContent` always does. A session with items is `ready_for_payment` (complete starts checkout itself), one without is `not_ready_for_payment`.
+
+### Idempotency
+
+- `complete_checkout_session` replays its first outcome for the same `meta.idempotency_key`; the payment is not taken twice.
+- Without a key the session itself is the key (a session can be paid for once), so a retried complete still replays.
+- A key already spent on another session is `invalid_request` / `idempotency_conflict`.
+- Cancelling a canceled session is `invalid_request` / `session_not_cancelable` (REST answers `405`).
+
+### Errors
+
+| Situation | Response |
+|---|---|
+| Unknown or malformed session id | `-32000`, `data.type: invalid_request`, `data.code: session_not_found`, `data.param: $.id` |
+| Payload that breaks the ACP schema | `-32000`, `invalid_request`, `invalid_payload`, `data.param` a JSONPath into `$.payload` |
+| Missing or unsupported `meta.api_version` | `-32000`, `invalid_request`, `missing_api_version` / `unsupported_api_version` with `data.supported_versions` |
+| No merchant | `-32000`, `invalid_request`, `merchant_required` |
+| Another tenant's session | `-32000`, `invalid_request`, `forbidden` |
+| Session already canceled | `-32000`, `invalid_request`, `session_not_cancelable` |
+| Idempotency key spent on another session | `-32000`, `invalid_request`, `idempotency_conflict` |
+| Declined payment | `-32000`, `processing_error`, `payment_declined` |
+| Provider unavailable / server fault | `-32000`, `service_unavailable` / `processing_error` |
+| Missing `meta`, `id` or `payload` argument, unknown tool | `-32602` |
+| No or invalid bearer token | HTTP `401` from the MCP server, outside the ACP error model |
+
+`data` is always a valid ACP `Error` (`type`, `code`, `message`, optional `param`), and the JSON-RPC `message` repeats `data.message`.
+
+### Metrics
+
+Each tool call records `orchestrator_operation_calls_total` and `orchestrator_operation_latency_seconds` with `operation="acp_mcp_<tool>"` and `status` set to `success` or the ACP error code (`session_not_found`, `invalid_payload`, `forbidden`, `idempotency_conflict`, ...; `invalid_params` for malformed calls). Counters `acp_mcp_tools_list_total`, `acp_mcp_initialize_total` and `acp_mcp_parse_error_total` cover the rest, and tool calls increment the same `acp_checkout_session_*_total` counters as the REST binding.
 
 ## See also
 

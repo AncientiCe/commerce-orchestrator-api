@@ -39,6 +39,16 @@ pub struct AppState {
     /// Currency UCP catalog prices are given in when the request's
     /// `context.currency` is absent (`UCP_CATALOG_CURRENCY`).
     pub catalog_currency: Option<String>,
+    /// UCP platform profile negotiation (`UCP_PROFILE_NEGOTIATION`), shared by
+    /// the REST and MCP bindings. `None` behaves like mode `off`.
+    pub ucp_negotiation: Option<Arc<crate::ucp_negotiation::UcpNegotiator>>,
+    /// Replies to recent UCP A2A messages, so a retried `messageId` is
+    /// answered again instead of applied twice.
+    pub(crate) a2a_replay: Arc<crate::routes::ReplayCache>,
+    /// Browser origins allowed to call the MCP endpoints
+    /// (`MCP_ALLOWED_ORIGINS`). Requests without an `Origin` header are not
+    /// affected.
+    pub mcp_allowed_origins: crate::mcp_transport::AllowedOrigins,
 }
 
 impl AppState {
@@ -62,6 +72,9 @@ impl AppState {
             mpp: None,
             default_merchant_id: None,
             catalog_currency: None,
+            ucp_negotiation: None,
+            a2a_replay: Arc::default(),
+            mcp_allowed_origins: crate::mcp_transport::AllowedOrigins::default(),
         }
     }
 
@@ -71,10 +84,68 @@ impl AppState {
         self
     }
 
+    /// Browser origins allowed to call the MCP endpoints.
+    pub fn with_mcp_allowed_origins(
+        mut self,
+        origins: crate::mcp_transport::AllowedOrigins,
+    ) -> Self {
+        self.mcp_allowed_origins = origins;
+        self
+    }
+
     /// Currency for UCP catalog prices when the request carries none.
     pub fn with_catalog_currency(mut self, currency: String) -> Self {
         self.catalog_currency = Some(currency);
         self
+    }
+
+    /// Negotiate UCP requests against the platform's profile.
+    pub fn with_ucp_negotiation(
+        mut self,
+        negotiator: Arc<crate::ucp_negotiation::UcpNegotiator>,
+    ) -> Self {
+        self.ucp_negotiation = Some(negotiator);
+        self
+    }
+
+    /// What this deployment can do, as discovery advertises it.
+    pub fn advertised_capabilities(&self) -> orchestrator_api::AdvertisedCapabilities {
+        orchestrator_api::AdvertisedCapabilities {
+            signing_keys: self
+                .signing
+                .as_ref()
+                .map(|keyring| keyring.public_jwks())
+                .unwrap_or_default(),
+            identity_linking: self.facade.supports_identity_linking(),
+            embedded_checkout: self.embedded_checkout().is_some(),
+            payment_handlers: self.payment_handlers.clone(),
+            payment_authentication: self.facade.supports_payment_authentication(),
+        }
+    }
+
+    /// The capability registry of the current business profile, the business
+    /// side of UCP negotiation.
+    pub fn ucp_business_capabilities(&self) -> crate::ucp_negotiation::Capabilities {
+        let profile = orchestrator_api::build_well_known_manifest(
+            &self.discovery_base_url,
+            &self.advertised_capabilities(),
+        );
+        profile
+            .ucp
+            .capabilities
+            .unwrap_or_default()
+            .into_iter()
+            .map(|(name, entries)| {
+                let entries = entries
+                    .into_iter()
+                    .map(|entry| crate::ucp_negotiation::CapabilityEntry {
+                        version: entry.version,
+                        extends: entry.extends.unwrap_or_default(),
+                    })
+                    .collect();
+                (name, entries)
+            })
+            .collect()
     }
 
     /// Attach UCP signing material so responses are signed with the active key.

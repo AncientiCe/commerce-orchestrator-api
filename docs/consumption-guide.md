@@ -92,7 +92,7 @@ Codes follow the UCP signatures specification:
 | Method | Path | Description |
 |--------|------|-------------|
 | `GET` | `/.well-known/ucp` | UCP `2026-08-25` business profile: `ucp.services` (`rest`, `mcp` and, when configured, `embedded` transports for `dev.ucp.shopping`), `ucp.capabilities`, `ucp.payment_handlers`, the `keys[]` JWK Set, and an `orchestrator` member with the MCP endpoint, ACP discovery URL, neighbouring protocol versions and feature flags. `ucp.supported_versions` links `?ucp_version=2026-04-08` (previous shape) and the `2026-01-23` / `2026-01-11` legacy manifests. Cached `public, max-age=300`. No auth required. |
-| `GET` | `/.well-known/acp.json` | ACP discovery document: `protocol` (name/version/supported_versions), `api_base_url`, `transports`, and `capabilities.services` (`checkout`, `carts`, `delegate_payment`). No auth required. |
+| `GET` | `/.well-known/acp.json` | ACP discovery document: `protocol` (name/version/supported_versions), `api_base_url`, `transports` (`rest`, `mcp`), and `capabilities.services` (`checkout`, `carts`, `delegate_payment`). No auth required. |
 
 ### Cart and checkout
 
@@ -113,15 +113,15 @@ Codes follow the UCP signatures specification:
 | `POST` | `/api/v1/ucp/checkout/:id/fulfillment` | UCP fulfillment extension for a checkout session; same request/response shape as the cart fulfillment endpoint. |
 | `GET` | `/api/v1/ucp/payment-handlers` | List configured payment handlers. |
 | `GET` | `/api/v1/ucp/payment-handlers/:id` | Get a payment handler by id. |
-| `POST` | `/api/v1/acp/checkout_sessions` | ACP create checkout session. Requires `API-Version: 2026-04-17` and `Idempotency-Key`. |
+| `POST` | `/api/v1/acp/checkout_sessions` | ACP create checkout session: `CheckoutSessionCreateRequest` in, `201` `CheckoutSession` out. Requires `API-Version: 2026-04-17` and `Idempotency-Key`. See [ACP REST bodies](#acp-rest-bodies-2026-04-17). |
 | `GET` | `/api/v1/acp/checkout_sessions/:id` | ACP get checkout session. |
-| `PUT` | `/api/v1/acp/checkout_sessions/:id` | ACP update checkout session lines. |
-| `POST` | `/api/v1/acp/checkout_sessions/:id/complete` | ACP complete session (checkout execute). Requires `Idempotency-Key`. Send `authentication_result` to finish a 3DS2 step-up; see [3DS2 step-up](#3ds2-step-up-ucp-actions-and-acp-delegate-authentication). |
-| `POST` | `/api/v1/acp/checkout_sessions/:id/cancel` | ACP cancel session. Requires `Idempotency-Key`. |
+| `POST` | `/api/v1/acp/checkout_sessions/:id` | ACP update checkout session (`CheckoutSessionUpdateRequest`; `line_items` replace the items). Requires `Idempotency-Key`. `PUT` is accepted too. |
+| `POST` | `/api/v1/acp/checkout_sessions/:id/complete` | ACP complete session: `CheckoutSessionCompleteRequest` in, `CheckoutSessionWithOrder` out. Requires `Idempotency-Key`. |
+| `POST` | `/api/v1/acp/checkout_sessions/:id/cancel` | ACP cancel session, optional `CancelSessionRequest` body; `405` if already canceled. Requires `Idempotency-Key`. |
 | `POST` | `/api/v1/acp/delegate_payment` | ACP delegate payment token exchange, performed by the configured PSP. Requires `Idempotency-Key`. Returns `501 NOT_CONFIGURED` when no delegation adapter is configured. |
-| `POST` | `/api/v1/acp/carts` | ACP Cart capability: create a pre-checkout cart. Requires `API-Version: 2026-04-17` and `Idempotency-Key`. |
-| `GET` | `/api/v1/acp/carts/:id` | ACP get cart. |
-| `PUT` | `/api/v1/acp/carts/:id` | ACP update cart lines. |
+| `POST` | `/api/v1/acp/carts` | ACP Cart capability: `CartCreateRequest` in, `201` `Cart` out, priced in `UCP_CATALOG_CURRENCY`. Requires `API-Version: 2026-04-17` and `Idempotency-Key`. |
+| `GET` | `/api/v1/acp/carts/:id` | ACP get cart; a canceled cart is `404 not_found`. |
+| `PUT` | `/api/v1/acp/carts/:id` | ACP replace cart contents (`CartUpdateRequest`). Requires `Idempotency-Key`. |
 | `POST` | `/api/v1/acp/carts/:id/cancel` | ACP cancel cart. Requires `Idempotency-Key`. |
 | `POST` | `/api/v1/checkout/execute` | Execute checkout for a cart. Body: `CheckoutRequestDto`. Requires auth in production. |
 | `POST` | `/api/v1/a2a/message:send` | A2A 1.0 `SendMessage` (HTTP+JSON binding, `A2A-Version: 1.0` required). See [A2A 1.0](#a2a-10-agent-card-and-sendmessage). |
@@ -212,7 +212,7 @@ decides what a code is worth; the orchestrator never invents a discount.
 A provider that does not implement `resolve_discounts` grants nothing, so codes
 are accepted and recorded but change no money. UCP cart responses carry
 `discount_minor` plus a `discounts` array, and advertise `dev.ucp.shopping.discount`
-when at least one discount applies; ACP session totals carry `discount_minor`.
+when at least one discount applies; ACP session and cart `totals[]` carry a `discount` entry.
 
 ### Checkout execute (POST /api/v1/checkout/execute)
 
@@ -301,6 +301,30 @@ sequenceDiagram
   end
 ```
 
+### ACP REST bodies (2026-04-17)
+
+`/api/v1/acp/checkout_sessions` and `/api/v1/acp/carts` take and return the ACP `2026-04-17` bodies exactly; requests are validated against the official ACP JSON Schema and anything outside it (including the orchestrator's earlier `merchant_id`, `tenant_id` and `amount_minor` fields) is `400 invalid_payload`. The same code serves the [ACP MCP binding](#acp-mcp-binding-post-apiv1acpmcp).
+
+```json
+POST /api/v1/acp/checkout_sessions
+API-Version: 2026-04-17
+Idempotency-Key: 7f3c...
+
+{ "currency": "usd", "line_items": [{ "id": "demo-tee" }, { "id": "demo-tee" }], "capabilities": {} }
+```
+
+- **Items.** ACP items carry no quantity: each `line_items[]` entry is one unit, so the example is one line with `quantity: 2`.
+- **Merchant and tenant.** ACP bodies name neither: the session belongs to the authenticated caller's tenant and to `UCP_DEFAULT_MERCHANT_ID` (`400 merchant_required` when unset).
+- **Responses.** A `CheckoutSession` with `protocol.version`, `capabilities`, `status` (`ready_for_payment` with items, `not_ready_for_payment` without, `canceled`), `line_items[]` (`item.id`, `quantity`, `unit_amount`, `totals[]`), `totals[]` (`subtotal`, `discount`, `fulfillment`, `tax`, `total`), `fulfillment_options`, `messages` and `links`.
+- **Complete.** Send `payment_data.handler_id` and `payment_data.instrument.credential.token`, optional `buyer`. The amount is the session's total, the idempotency key is the `Idempotency-Key` header, and the answer is `CheckoutSessionWithOrder` (`status: completed`, `order { id, checkout_session_id, permalink_url }`). The same key replays the same order; a key spent on another session is `422 idempotency_conflict`.
+- **Carts.** `CartCreateRequest` / `CartUpdateRequest` hold `line_items` (and optional `buyer`); a `Cart` has `id`, `currency` (`UCP_CATALOG_CURRENCY`; `400 currency_required` when unset), `line_items` and `totals`. A canceled cart is gone (`404`), since ACP carts have no status.
+- **Errors.** Every failure is an ACP `Error`: `{ "type": "invalid_request", "code": "session_not_found", "message": "...", "param": "$.id" }`. Codes: `missing_api_version` / `unsupported_api_version` (with `supported_versions`), `idempotency_key_required`, `invalid_json`, `invalid_payload` (with a JSONPath `param`), `merchant_required`, `currency_required`, `session_not_found` / `not_found` (`404`), `forbidden` (`403`, another tenant's session), `session_not_cancelable` (`405`), `idempotency_conflict` (`422`), `payment_declined` (`402`, `processing_error`), `unsupported_payment_method`.
+- **Headers.** The `Idempotency-Key` is echoed on success.
+
+### MCP transport rules (all MCP endpoints)
+
+`POST /api/v1/mcp/message`, `POST /api/v1/ucp/mcp` and `POST /api/v1/acp/mcp` follow MCP `2026-07-28` Streamable HTTP. A client on `2026-07-28` sends `MCP-Protocol-Version: 2026-07-28`, `Mcp-Method` (the body's `method`) on every request and `Mcp-Name` (the tool name, or the resource URI) on `tools/call` and `resources/read`; a missing or different value is HTTP `400` with JSON-RPC `-32020`, an unsupported version `400` with `-32022`, an unknown method `404` with `-32601`. Clients on `2025-11-25` or `2024-11-05` (or sending no version header) are served as before. A request carrying an `Origin` header is refused with `403` unless that origin is listed in `MCP_ALLOWED_ORIGINS`; server-side agents send no `Origin` and are unaffected. `GET` and `DELETE` are `405`. See [MCP binding](mcp-binding.md#streamable-http-rules).
+
 ### UCP MCP binding (POST /api/v1/ucp/mcp)
 
 UCP platforms that use MCP (UCP's `services/shopping/mcp.openrpc.json`) call the checkout, cart, catalog and order operations as MCP tools at `POST /api/v1/ucp/mcp`, listed in `/.well-known/ucp` as the `mcp` transport of `dev.ucp.shopping`. The tools run the same code as the REST binding and return the same UCP bodies, in `result.structuredContent`. Each call carries `arguments.meta["ucp-agent"].profile`; `complete_checkout`, `cancel_checkout` and `cancel_cart` also need a UUID `meta["idempotency-key"]`. See [MCP binding](mcp-binding.md#ucps-mcp-binding) for tools, errors and metrics.
@@ -341,6 +365,63 @@ Open `config.url` in the surface the extension describes (invisible for `device_
 Only `authenticated` and `attempt_acknowledged` lead to an order; other outcomes return `auth_failed` and the session shows a `payment_declined` message. `outcome_details` is required for `authenticated`, `attempt_acknowledged` and `informational` (`400` otherwise). Sending a result when nothing is pending returns `409 NO_PENDING_AUTHENTICATION`. Repeating the result returns the same outcome.
 
 A pause expires after 15 minutes (`timed_out`). A cart changed while the buyer authenticates is not charged (`auth_failed`).
+
+### Platform profile negotiation (UCP-Agent)
+
+UCP platforms name their own profile on every request: the `UCP-Agent` header on the REST binding, and `meta["ucp-agent"].profile` on the [MCP binding](mcp-binding.md#ucps-mcp-binding).
+
+```http
+POST /api/v1/ucp/checkout-sessions
+UCP-Agent: profile="https://platform.example/profiles/shopping-agent.json"
+```
+
+The header is an RFC 8941 dictionary; only its `profile` string is read. What the orchestrator does with it depends on `UCP_PROFILE_NEGOTIATION`:
+
+| Mode | Behaviour |
+|------|-----------|
+| `off` (default) | Nothing is fetched. Responses list every capability the operation uses, as before. The MCP binding still requires an http(s) profile URL. |
+| `lenient` | The profile is fetched and negotiated. When that works, responses list only negotiated capabilities. When it fails (no header, unreachable, malformed, unsupported version, operation outside the intersection), the failure is counted and the request proceeds unnegotiated. Use it to see what `strict` would refuse before you switch. |
+| `strict` | UCP `2026-08-25` behaviour: every failure refuses the request with the errors below. |
+
+```mermaid
+sequenceDiagram
+  participant P as UCP platform
+  participant O as Orchestrator
+  participant PP as Platform profile host
+  P->>O: request + UCP-Agent profile URL
+  alt profile cached (60 s to 1 h)
+    O->>O: reuse cached profile
+  else
+    O->>PP: GET profile (HTTPS, public address, no redirects, 5 s, 256 KiB)
+    PP-->>O: profile + Cache-Control max-age
+  end
+  O->>O: check ucp.version, intersect capabilities
+  O-->>P: response whose ucp.capabilities lists only negotiated capabilities
+```
+
+**Version.** The platform's `ucp.version` must be `2026-08-25` or one of the older versions in our profile's `supported_versions` (`2026-04-08`, `2026-01-23`, `2026-01-11`). Capabilities match only at equal versions, and this deployment serves its capabilities at `2026-08-25`, so a platform must list `2026-08-25` capability versions to negotiate any.
+
+**Intersection.** A capability is negotiated when both profiles declare it with a common version; the highest common version is used. Extensions (`discount`, `fulfillment`) are dropped when none of the capabilities they extend survived, repeatedly until nothing changes. An operation whose own capability (`checkout`, `cart`, `order`, `catalog.search`, `catalog.lookup`) is not negotiated gets a `capabilities_incompatible` error in `strict` mode.
+
+**Errors** (`strict`):
+
+| Situation | REST | MCP |
+|-----------|------|-----|
+| No `UCP-Agent` header, malformed header, URL not HTTPS, or a host resolving to a private or special-use address | `400 {"code":"invalid_profile_url","content":"..."}` | HTTP `400`, `-32001`, `data.code: invalid_profile_url` |
+| Profile cannot be fetched (DNS, connect, timeout, non-`200`, redirect) | `424`, `profile_unreachable` | HTTP `424`, `-32001` |
+| Profile is not a platform profile (`ucp.version`, `ucp.services`, `ucp.payment_handlers` required) or too large | `422`, `profile_malformed` | HTTP `422`, `-32001` |
+| Platform's `ucp.version` not supported | `422`, `version_unsupported` | HTTP `422`, `-32001` |
+| The operation's capability is not in the intersection | `200` with a UCP error response: `ucp.status: error`, `messages[0].code: capabilities_incompatible` | Result with the same UCP error response |
+
+**Caching.** A profile is reused for its `Cache-Control: max-age`, at least 60 s and at most 1 h; a failed fetch is retried after 15 s. Up to 256 profile URLs are cached per replica.
+
+**Fetch safety.** Profile URLs come from callers, so the fetch accepts only `https` URLs without credentials or fragments, resolves the host once and refuses loopback, private, link-local (including `169.254.169.254`), CGNAT, documentation, multicast and other special-use addresses, then connects only to the checked addresses. It follows no redirects, uses no proxy, times out after 3 s (connect) / 5 s (total), and stops reading at 256 KiB. Requests that fail authentication never cause a fetch. The pod needs egress on port 443 to platforms' profile hosts (the shipped NetworkPolicy allows it).
+
+**Metrics.** `orchestrator_operation_calls_total` / `orchestrator_operation_latency_seconds` with `operation="ucp_negotiation_rest"` or `"ucp_negotiation_mcp"` and `status` = `negotiated`, `invalid_profile_url`, `profile_unreachable`, `profile_malformed` or `version_unsupported`; `operation="ucp_profile_fetch"` with `status` = `success`, `invalid_url`, `prohibited_address`, `unreachable`, `http_status`, `too_large` (fetch latency); counters `ucp_negotiation_total`, `ucp_profile_cache_hit_total`, `ucp_profile_cache_miss_total`, `ucp_negotiation_capabilities_incompatible_total` and `ucp_negotiation_lenient_bypass_total`.
+
+### ACP MCP binding (POST /api/v1/acp/mcp)
+
+ACP agents that use MCP (ACP `2026-04-17` `openrpc.agentic_checkout.json`) call `create_checkout_session`, `get_checkout_session`, `update_checkout_session`, `complete_checkout_session` and `cancel_checkout_session` at `POST /api/v1/acp/mcp`; `/.well-known/acp.json` lists the `mcp` transport, and the URL is given out of band. Arguments are `meta` (`api_version` required, `idempotency_key` for complete, optional `merchant_id`), `id` and `payload` (the ACP `2026-04-17` request body, validated against the ACP schema). Results are ACP `CheckoutSession` objects; errors are JSON-RPC `-32000` with the ACP `Error` in `data`. Sessions are shared with the REST binding. See [MCP binding](mcp-binding.md#acps-mcp-binding).
 
 ### UCP response bodies
 
@@ -405,7 +486,7 @@ cart keeps `geo_ok: false`.
 
 ### A2A 1.0: Agent Card and SendMessage
 
-`GET /.well-known/agent-card.json` (public, cacheable) is the A2A 1.0 Agent Card. It lists one interface — `{base}/api/v1/a2a`, `protocolBinding: HTTP+JSON`, `protocolVersion: 1.0` — and the skills this deployment can run: `cart`, `checkout`, `order-lookup`, and `identity-linking` when an identity provider is configured. When the deployment requires bearer auth, the card says so in `securitySchemes`/`securityRequirements`. `/.well-known/ucp` links it as `orchestrator.a2a_agent_card`.
+`GET /.well-known/agent-card.json` (public, cacheable) is the A2A 1.0 Agent Card. It lists three interfaces — `{base}/api/v1/a2a` (`HTTP+JSON`, `1.0`) and `{base}/api/v1/a2a/jsonrpc` (`JSONRPC`, `1.0` and `0.3`) — `capabilities.streaming: true`, the UCP extension (see [UCP's A2A binding](#ucps-a2a-binding-checkout)), and the skills this deployment can run: `cart`, `checkout`, `order-lookup`, `ucp-checkout`, and `identity-linking` when an identity provider is configured. When the deployment requires bearer auth, the card says so in `securitySchemes`/`securityRequirements`. `/.well-known/ucp` links it as `orchestrator.a2a_agent_card`.
 
 `POST /api/v1/a2a/message:send` carries one of the existing capability envelopes in a DataPart and answers synchronously with an agent Message whose DataPart holds the result (the same body the matching `/a2a/*` route returns). Which skill runs is read from the envelope: an identity capability links identity, `payload.order_id` looks up an order, `payload.command` runs a cart command, anything else is a checkout. Pass `contextId` to thread several messages; a new one is assigned otherwise.
 
@@ -438,11 +519,84 @@ Errors use A2A's `google.rpc.Status` shape, `{"error": {"code", "status", "messa
 |------|----------|------|
 | 400 | `VERSION_NOT_SUPPORTED` | `A2A-Version` is missing (A2A reads that as `0.3`) or not `1.0` |
 | 400 | `INVALID_PARAMS` | Not JSON, no `messageId`, role not `ROLE_USER`, or no DataPart |
-| 400 | `UNSUPPORTED_OPERATION` | Any operation other than `message:send`, including `message:stream` |
-| 404 | `TASK_NOT_FOUND` | Task operations, or a message that names a `taskId` |
+| 400 | `UNSUPPORTED_OPERATION` | An operation other than `message:send` / `message:stream`, or `GET /extendedAgentCard` |
+| 400 | `PUSH_NOTIFICATION_NOT_SUPPORTED` | Any `/tasks/{id}/pushNotificationConfigs` operation |
+| 404 | `TASK_NOT_FOUND` | `GetTask`, `CancelTask`, `SubscribeToTask`, or a message that names a `taskId` |
 | 4xx/5xx | orchestrator code (e.g. `NOT_FOUND`, `AMOUNT_MISMATCH`), domain `commerce-orchestrator` | The operation itself failed; the HTTP status matches the REST route |
 
-Streaming, push notifications, the extended card and Agent Card signatures are not offered; the card says so.
+`GET /api/v1/a2a/tasks` (`ListTasks`) is always empty: the agent never creates tasks. Push notifications, the extended card, the gRPC binding and Agent Card signatures are not offered; the card says so.
+
+#### Streaming (SendStreamingMessage)
+
+`POST /api/v1/a2a/message:stream` takes the same request as `message:send` and answers `text/event-stream`. Because the agent replies with a Message, the stream holds exactly one event and then closes, as A2A 1.0 §3.1.2 requires:
+
+```text
+HTTP/1.1 200 OK
+Content-Type: text/event-stream
+
+data: {"message":{"messageId":"…","contextId":"ctx-7","role":"ROLE_AGENT","parts":[{"data":{…},"mediaType":"application/json"}]}}
+
+```
+
+Errors (wrong version, bad message, a failed operation) are found before the stream opens and come back as the ordinary `application/a2a+json` error above, never as an event. Each stream is counted in the `orchestrator_open_streams{stream="a2a_message_stream"}` gauge while it is open.
+
+#### JSON-RPC binding
+
+`POST /api/v1/a2a/jsonrpc` takes one JSON-RPC 2.0 request per POST:
+
+- With `A2A-Version: 1.0`: `SendMessage` (result `{"message": …}`), `SendStreamingMessage` (one SSE event whose `data` is a full JSON-RPC response), `GetTask` / `CancelTask` / `SubscribeToTask` (`-32001`), `ListTasks` (empty), the push config methods (`-32003`) and `GetExtendedAgentCard` (`-32004`).
+- With no `A2A-Version` (A2A 0.3): `message/send` and `message/stream` with 0.3 messages (`"kind": "message"`, `"role": "user"`, parts `{"kind": "data", "data": …}`), and `tasks/get` / `tasks/cancel` (`-32001`).
+
+A 1.0 method without `A2A-Version: 1.0` is `-32009`; an unknown method `-32601`; a bad message `-32602`. Refusals (401, 403, 409) keep their HTTP status; other errors come back in a `200`, with `error.data.reason` and `error.data.domain` as in the HTTP+JSON `ErrorInfo`.
+
+### UCP's A2A binding (checkout)
+
+UCP platforms that speak A2A drive checkout with UCP's own message shapes (`specification/shopping/checkout/a2a`). `/.well-known/ucp` lists the binding as `{"transport": "a2a", "endpoint": "{base}/.well-known/agent-card.json"}` under `dev.ucp.shopping`, and the Agent Card advertises the extension `https://ucp.dev/2026-08-25/specification/reference` with `params.capabilities["dev.ucp.shopping.checkout"]`.
+
+Send every request with `UCP-Agent: profile="https://…"` (required) and `X-A2A-Extensions` (or `A2A-Extensions`) naming the extension URI, which is echoed back. A message is UCP when a DataPart has an `action` or `a2a.ucp.*` keys; anything else is the orchestrator's own envelope as above. The binding is written against JSON-RPC `message/send`, which the JSON-RPC endpoint serves when no `A2A-Version` is sent; the same DataParts also work over HTTP+JSON and JSON-RPC `SendMessage` with `A2A-Version: 1.0`.
+
+| `action` | DataPart fields | Does |
+|----------|-----------------|------|
+| `add_to_checkout` | `product_id`, `quantity` (default 1), optional `currency`, `merchant_id` | Adds the product to the context's checkout, or starts one |
+| `create_checkout` | `a2a.ucp.checkout`: `{currency, line_items[], merchant_id?}` | New checkout |
+| `get_checkout` | — | Reads the context's checkout |
+| `update_checkout` | `a2a.ucp.checkout` | Replaces the line items |
+| `cancel_checkout` | — | Cancels; cancelling again returns the cancelled checkout |
+| `complete_checkout` | `a2a.ucp.checkout.payment` (an instrument, or `{instruments: [...]}`), optional `a2a.ucp.checkout.signals`, optional `a2a.ucp.checkout`: `{buyer}` | Pays and places the order; the checkout comes back `completed` with `order {id, permalink_url}` |
+
+The reply's DataPart holds the checkout under `a2a.ucp.checkout`, and its `contextId` is the checkout id: send it back for the next turn. A checkout made over REST or MCP is driven over A2A by sending its id as the `contextId` (or as `id` in the DataPart), and an A2A checkout reads back over the others. `add_to_checkout` carries no merchant or currency, so configure `UCP_DEFAULT_MERCHANT_ID` and `UCP_CATALOG_CURRENCY` (or send `merchant_id` / `currency`).
+
+```mermaid
+sequenceDiagram
+    participant P as UCP platform
+    participant O as Orchestrator
+    P->>O: GET /.well-known/ucp
+    O-->>P: dev.ucp.shopping a2a → agent card URL
+    P->>O: message/send {action: add_to_checkout, product_id, quantity} (UCP-Agent, X-A2A-Extensions)
+    O->>O: run_ucp_create_checkout (same code as REST and MCP)
+    O-->>P: message {contextId: checkout id, data: {a2a.ucp.checkout}}
+    P->>O: message/send contextId, {action: complete_checkout} + {a2a.ucp.checkout.payment}
+    O->>O: run_ucp_complete_checkout
+    O-->>P: a2a.ucp.checkout {status: completed, order {id, permalink_url}}
+```
+
+```json
+{"jsonrpc": "2.0", "id": 3, "method": "message/send", "params": {"message": {
+  "role": "user", "kind": "message", "messageId": "e94a8c10-69f4-4c4c-b988-21a298302da6",
+  "contextId": "<checkout id>",
+  "parts": [
+    {"kind": "data", "data": {"action": "complete_checkout"}},
+    {"kind": "data", "data": {
+      "a2a.ucp.checkout.payment": {"id": "instr_1", "handler_id": "card", "type": "card",
+        "credential": {"type": "token", "token": "tok_visa"}},
+      "a2a.ucp.checkout.signals": {"dev.ucp.buyer_ip": "203.0.113.42"}}}]}}}
+```
+
+- **Idempotency**: `messageId` is the idempotency key. A retried message is answered with the first reply and not applied again; reusing a `messageId` for a different message is `-32000` / HTTP `409` (`IDEMPOTENCY_CONFLICT`). Each replica remembers its last 10,000 messages; completion is also guarded by the checkout runner's durable key.
+- **Business errors** (unknown checkout, validation, payment failure) are a normal reply whose `a2a.ucp.checkout` is a UCP error response: `{"ucp": {"status": "error"}, "messages": [{"type": "error", "code": "not_found", …}]}`.
+- **Protocol errors**: missing or invalid `UCP-Agent` profile `-32001` (`data.code: invalid_profile_url`); another tenant's checkout `-32000` with HTTP `403` (`data.reason: TENANT_MISMATCH`); an unknown action or an AP2 mandate (`ap2.checkout_mandate`, not supported here) `-32602`.
+- Cart, catalog and order have no UCP A2A binding; use the REST or MCP bindings.
+- Metrics: `orchestrator_operation_calls_total` / `orchestrator_operation_latency_seconds` with `operation="a2a_ucp_<action>"`.
 
 ### Identity linking (POST /api/v1/a2a/identity/link)
 
@@ -469,9 +623,9 @@ Failed requests return JSON:
 { "error": "<message>", "code": "<CODE>" }
 ```
 
-Common codes: `BAD_REQUEST`, `UNAUTHORIZED`, `FORBIDDEN`, `NOT_FOUND`, `VALIDATION_ERROR`, `IDEMPOTENCY_CONFLICT`, `PAYMENT_ERROR`, `AMOUNT_MISMATCH`, `TENANT_MISMATCH` (`403`, the cart or resource belongs to another tenant), `GEO_BLOCKED` (`403`, your geo provider refused the cart's destination), `MERCHANT_REQUIRED` (`400`, a UCP cart or checkout named no `merchant_id` and `UCP_DEFAULT_MERCHANT_ID` is unset), `STORE_ERROR`, `RUNNER_ERROR`, `NOT_CONFIGURED` (`501`, the deployment does not offer that capability), `PAYMENT_DELEGATION_ERROR` (`502`, the PSP failed). Use the HTTP status code (4xx/5xx) and `code` for handling.
+Common codes: `BAD_REQUEST`, `UNAUTHORIZED`, `FORBIDDEN`, `NOT_FOUND`, `VALIDATION_ERROR`, `IDEMPOTENCY_CONFLICT`, `PAYMENT_ERROR`, `AMOUNT_MISMATCH`, `TENANT_MISMATCH` (`403`, the cart or resource belongs to another tenant), `GEO_BLOCKED` (`403`, your geo provider refused the cart's destination), `MERCHANT_REQUIRED` (`400`, a UCP cart or checkout named no `merchant_id` and `UCP_DEFAULT_MERCHANT_ID` is unset; ACP answers `merchant_required`), `STORE_ERROR`, `RUNNER_ERROR`, `NOT_CONFIGURED` (`501`, the deployment does not offer that capability), `PAYMENT_DELEGATION_ERROR` (`502`, the PSP failed). Use the HTTP status code (4xx/5xx) and `code` for handling.
 
-ACP-specific: every mutating ACP POST route (`checkout_sessions` create/complete/cancel, `delegate_payment`, `carts` create/cancel) requires a non-empty `Idempotency-Key` header; a missing or blank header returns `400` with `code: idempotency_key_required`.
+ACP-specific: ACP checkout session and cart routes answer with ACP `Error` bodies instead (see [ACP REST bodies](#acp-rest-bodies-2026-04-17)). Every mutating ACP route (`checkout_sessions` create/update/complete/cancel, `delegate_payment`, `carts` create/update/cancel) requires a non-empty `Idempotency-Key` header; a missing or blank header returns `400` with `code: idempotency_key_required`.
 
 ---
 
@@ -495,7 +649,7 @@ The orchestrator is a middleware API layer. Operators configure where each downs
 | `RECEIPT_BASE_URL` | Receipt service base URL. |
 | `UCP_SIGNING_KEY_ID`, `UCP_SIGNING_KEY` | Signing material (Ed25519 seed, or P-256 scalar with `UCP_SIGNING_KEY_ALG=ES256`); production will not start without them. |
 
-Optional: `AUTH_TENANT_ID`, `AUTH_CALLER_ID` (default `prod` for static mode), `AP2_TRUSTED_ISSUERS` (comma-separated allowlist for strict AP2 issuer checks and JWT issuer checks), `UCP_SIGNING_KEY_ALG`, `UCP_SIGNING_PREVIOUS_KEYS`, `UCP_AGENT_KEYS`, `UCP_AGENT_JWKS`, and `UCP_PAYMENT_HANDLERS` (see [Message signing](#message-signing-ucp-rfc-9421)), `FULFILLMENT_BASE_URL`, `PAYMENT_DELEGATION_BASE_URL`, `IDENTITY_LINK_BASE_URL`, `EMBEDDED_CHECKOUT_URL`, `UCP_DEFAULT_MERCHANT_ID` (merchant for UCP carts and checkouts whose body has no `merchant_id`; a body value wins) and `UCP_CATALOG_CURRENCY` (ISO 4217 currency for UCP catalog prices when the request has no `context.currency`). Capabilities backed by an optional service are advertised only when that service is configured; the endpoint returns `501` with `code: NOT_CONFIGURED` otherwise. Config can be loaded from a file (`CONFIG_FILE` or `config.yaml`) with env overrides.
+Optional: `AUTH_TENANT_ID`, `AUTH_CALLER_ID` (default `prod` for static mode), `AP2_TRUSTED_ISSUERS` (comma-separated allowlist for strict AP2 issuer checks and JWT issuer checks), `UCP_SIGNING_KEY_ALG`, `UCP_SIGNING_PREVIOUS_KEYS`, `UCP_AGENT_KEYS`, `UCP_AGENT_JWKS`, and `UCP_PAYMENT_HANDLERS` (see [Message signing](#message-signing-ucp-rfc-9421)), `FULFILLMENT_BASE_URL`, `PAYMENT_DELEGATION_BASE_URL`, `IDENTITY_LINK_BASE_URL`, `EMBEDDED_CHECKOUT_URL`, `UCP_DEFAULT_MERCHANT_ID` (the default merchant for every protocol whose payloads carry none: UCP carts and checkouts without a `merchant_id`, and ACP checkout sessions and carts, REST and MCP; a request value wins), `UCP_CATALOG_CURRENCY` (ISO 4217 currency for UCP catalog prices when the request has no `context.currency`, and for ACP carts) and `MCP_ALLOWED_ORIGINS` (comma-separated browser origins, or `*`, allowed to call the MCP endpoints; unset, any request with an `Origin` header is refused with `403`), and `UCP_PROFILE_NEGOTIATION` (`off`, `lenient` or `strict`; see [Platform profile negotiation](#platform-profile-negotiation-ucp-agent)). Capabilities backed by an optional service are advertised only when that service is configured; the endpoint returns `501` with `code: NOT_CONFIGURED` otherwise. Config can be loaded from a file (`CONFIG_FILE` or `config.yaml`) with env overrides.
 
 AP2 note: this release aligns with AP2 **0.2** (closed mandates plus optional open/HNP mandates with amount and currency constraints). Strict mode remains fail-closed.
 

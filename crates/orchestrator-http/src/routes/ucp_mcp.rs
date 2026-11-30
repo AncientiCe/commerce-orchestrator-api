@@ -27,20 +27,22 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use orchestrator_api::AuthContext;
-use orchestrator_core::contract::{CartStatus, CheckoutRequest, CustomerHint, PaymentIntent};
+use orchestrator_core::contract::CartStatus;
 use orchestrator_core::UCP_LATEST_VERSION;
 use orchestrator_mcp::MCP_SUPPORTED_VERSIONS;
 use serde_json::{json, Map, Value};
 
 use super::v1::{
-    load_ucp_cart, run_ucp_cancel_cart, run_ucp_cancel_checkout, run_ucp_create_cart,
-    run_ucp_create_checkout, run_ucp_get_cart, run_ucp_get_checkout, run_ucp_get_order,
-    run_ucp_update_cart, run_ucp_update_checkout, start_ucp_checkout, ucp_checkout_with_outcome,
+    load_ucp_cart, run_ucp_cancel_cart, run_ucp_cancel_checkout, run_ucp_complete_checkout,
+    run_ucp_create_cart, run_ucp_create_checkout, run_ucp_get_cart, run_ucp_get_checkout,
+    run_ucp_get_order, run_ucp_update_cart, run_ucp_update_checkout,
 };
 use crate::auth::AuthContextExtractor;
 use crate::dto::{UcpCartRequestDto, UcpCartResponseDto, UcpEnvelopeDto};
 use crate::error::ApiError;
+use crate::mcp_transport;
 use crate::state::AppState;
+use crate::ucp_negotiation::{tool_capability, NegotiationError};
 
 /// The official OpenRPC description of the binding, vendored unmodified with
 /// the other UCP `2026-08-25` artifacts. Tool definitions are derived from it.
@@ -188,7 +190,26 @@ pub async fn post_message(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    let Ok(message) = serde_json::from_slice::<Value>(&body) else {
+    let message = serde_json::from_slice::<Value>(&body).ok();
+    let era = match mcp_transport::check(&state, &headers, message.as_ref()) {
+        Ok(era) => era,
+        Err(rejection) => return rejection.into_response(),
+    };
+    let method = message
+        .as_ref()
+        .and_then(|m| m["method"].as_str())
+        .unwrap_or_default()
+        .to_string();
+    let response = respond(&state, auth, message).await;
+    mcp_transport::finish(era, &method, response).await
+}
+
+async fn respond(
+    state: &AppState,
+    auth: Result<AuthContextExtractor, ApiError>,
+    message: Option<Value>,
+) -> Response {
+    let Some(message) = message else {
         orchestrator_observability::incr("ucp_mcp_parse_error_total");
         return rpc_error(
             StatusCode::BAD_REQUEST,
@@ -208,21 +229,6 @@ pub async fn post_message(
             None,
         );
     };
-    if let Some(version) = headers
-        .get("mcp-protocol-version")
-        .and_then(|v| v.to_str().ok())
-    {
-        if !MCP_SUPPORTED_VERSIONS.contains(&version.trim()) {
-            orchestrator_observability::incr("ucp_mcp_version_unsupported_total");
-            return rpc_error(
-                StatusCode::BAD_REQUEST,
-                id.unwrap_or(Value::Null),
-                INVALID_REQUEST,
-                "Unsupported protocol version",
-                Some(json!({ "supported": MCP_SUPPORTED_VERSIONS, "requested": version })),
-            );
-        }
-    }
     let auth = match auth {
         Ok(AuthContextExtractor(auth)) => auth,
         Err(error) => {
@@ -267,7 +273,7 @@ pub async fn post_message(
             let tools: Vec<&Value> = TOOLS.iter().map(|tool| &tool.definition).collect();
             rpc_result(id, json!({ "tools": tools }))
         }
-        "tools/call" => call_tool(&state, &auth, &params).await.into_rpc(id),
+        "tools/call" => call_tool(state, &auth, &params).await.into_rpc(id),
         _ => rpc_error(
             StatusCode::OK,
             id,
@@ -314,6 +320,8 @@ enum Failure {
     InvalidParams(String),
     /// `meta.ucp-agent.profile` missing or not a URL.
     InvalidProfile(String),
+    /// The platform profile could not be negotiated.
+    Negotiation(NegotiationError),
     /// A business outcome, reported as a result holding a UCP error response.
     Business {
         code: String,
@@ -344,6 +352,7 @@ impl Failure {
         match self {
             Failure::InvalidParams(_) => "invalid_params".to_string(),
             Failure::InvalidProfile(_) => "invalid_profile_url".to_string(),
+            Failure::Negotiation(error) => error.code().to_string(),
             Failure::Business { code, .. } => code.clone(),
             Failure::Protocol { code, .. } => code.to_ascii_lowercase(),
         }
@@ -360,6 +369,13 @@ impl Failure {
                 UCP_DISCOVERY_ERROR,
                 "UCP discovery failed",
                 Some(json!({ "code": "invalid_profile_url", "content": content })),
+            ),
+            Failure::Negotiation(error) => rpc_error(
+                error.status(),
+                id,
+                UCP_DISCOVERY_ERROR,
+                "UCP discovery failed",
+                Some(json!({ "code": error.code(), "content": error.content() })),
             ),
             Failure::Business {
                 code,
@@ -460,15 +476,51 @@ async fn run_tool(
     tool: &ToolSpec,
     arguments: &Value,
 ) -> Result<Value, Failure> {
+    if !arguments.is_object() {
+        return Err(Failure::InvalidParams(
+            "arguments must be an object".to_string(),
+        ));
+    }
+    // `meta["ucp-agent"]` identifies the platform; without it the call is a
+    // discovery failure rather than a malformed one.
+    let meta = &arguments["meta"];
+    check_profile(meta)?;
+    let negotiated = match &state.ucp_negotiation {
+        Some(negotiator) => {
+            let negotiated = negotiator
+                .negotiate(
+                    "mcp",
+                    meta["ucp-agent"]["profile"].as_str(),
+                    &state.ucp_business_capabilities(),
+                )
+                .await
+                .map_err(Failure::Negotiation)?;
+            match negotiator.admit(negotiated, tool_capability(&tool.name)) {
+                Ok(negotiated) => negotiated,
+                Err(incompatible) => return Ok(incompatible),
+            }
+        }
+        None => None,
+    };
+    let mut payload = run_operation(state, auth, tool, arguments, meta).await?;
+    if let Some(negotiated) = negotiated {
+        negotiated.restrict(&mut payload);
+    }
+    Ok(payload)
+}
+
+async fn run_operation(
+    state: &AppState,
+    auth: &AuthContext,
+    tool: &ToolSpec,
+    arguments: &Value,
+    meta: &Value,
+) -> Result<Value, Failure> {
     let Some(args) = arguments.as_object() else {
         return Err(Failure::InvalidParams(
             "arguments must be an object".to_string(),
         ));
     };
-    // `meta["ucp-agent"]` identifies the platform; without it the call is a
-    // discovery failure rather than a malformed one.
-    let meta = &arguments["meta"];
-    check_profile(meta)?;
     if let Some(missing) = tool.required.iter().find(|p| !args.contains_key(*p)) {
         return Err(Failure::InvalidParams(format!(
             "missing required argument: {missing}"
@@ -501,7 +553,13 @@ async fn run_tool(
         "complete_checkout" => {
             let id = existing_id(id()?)?;
             let key = idempotency_key.unwrap_or_default();
-            complete_checkout(state, auth, &id, &arguments["checkout"], key).await?
+            run_ucp_complete_checkout(state, auth, &id, &arguments["checkout"], key)
+                .await
+                .inspect_err(|error| {
+                    if matches!(error, ApiError::Conflict(..)) {
+                        orchestrator_observability::incr("ucp_mcp_idempotency_conflict_total");
+                    }
+                })?
         }
         "cancel_checkout" => {
             let id = existing_id(id()?)?;
@@ -558,8 +616,9 @@ fn existing_id(id: String) -> Result<String, Failure> {
     }
 }
 
-/// `meta.ucp-agent.profile` must be an absolute http(s) URL. The profile is not
-/// fetched: platform profile negotiation is not implemented yet.
+/// `meta.ucp-agent.profile` must be an absolute http(s) URL. With negotiation
+/// enabled (`UCP_PROFILE_NEGOTIATION`), the profile is then fetched and must
+/// also be HTTPS.
 fn check_profile(meta: &Value) -> Result<(), Failure> {
     let profile = meta["ucp-agent"]["profile"].as_str().ok_or_else(|| {
         Failure::InvalidProfile("meta[\"ucp-agent\"].profile is required".to_string())
@@ -587,92 +646,6 @@ fn idempotency_key(meta: &Value, required: bool) -> Result<Option<String>, Failu
                 Failure::InvalidParams("meta[\"idempotency-key\"] must be a UUID".to_string())
             }),
     }
-}
-
-/// UCP Complete Checkout: pay with the checkout's payment instrument and place
-/// the order. The idempotency key is the checkout runner's, so a retry replays
-/// the first outcome; a key already spent on another checkout is a conflict.
-async fn complete_checkout(
-    state: &AppState,
-    auth: &AuthContext,
-    id: &str,
-    checkout: &Value,
-    idempotency_key: String,
-) -> Result<Value, Failure> {
-    let mut projection = load_ucp_cart(state, auth, id).await?;
-    if projection.status == CartStatus::Draft {
-        projection = start_ucp_checkout(state, auth, projection).await?;
-    }
-    let instrument = &checkout["payment"]["instruments"][0];
-    let token = instrument["credential"]["token"].as_str().ok_or_else(|| {
-        Failure::business(
-            "missing",
-            "checkout.payment.instruments[0].credential.token is required",
-            "recoverable",
-        )
-    })?;
-    let buyer = &checkout["buyer"];
-    let full_name = [buyer["first_name"].as_str(), buyer["last_name"].as_str()]
-        .into_iter()
-        .flatten()
-        .collect::<Vec<_>>()
-        .join(" ");
-    let cart_id = projection.cart_id;
-    let request = CheckoutRequest {
-        tenant_id: auth.tenant_id.clone(),
-        merchant_id: projection.merchant_id.clone(),
-        cart_id,
-        cart_version: projection.version,
-        currency: projection.currency.clone(),
-        customer: buyer.is_object().then(|| CustomerHint {
-            email: buyer["email"].as_str().map(str::to_string),
-            full_name: (!full_name.is_empty()).then_some(full_name),
-        }),
-        location: None,
-        payment_intent: PaymentIntent {
-            amount_minor: projection.total_minor,
-            token_or_reference: token.to_string(),
-            ap2_consent_proof: None,
-            payment_handler_id: instrument["handler_id"].as_str().map(str::to_string),
-            payment_method_type: None,
-            mpp_method: None,
-            mpp_intent: None,
-        },
-        idempotency_key,
-    };
-    let result = state
-        .facade
-        .execute_checkout_authorized_for_instrument(
-            auth,
-            request,
-            instrument["id"].as_str().map(str::to_string),
-        )
-        .await
-        .map_err(ApiError::from)?;
-    let order = match &result.order_id {
-        Some(order_id) => state
-            .facade
-            .get_order(order_id)
-            .await
-            .map_err(ApiError::from)?,
-        None => None,
-    };
-    if order
-        .as_ref()
-        .is_some_and(|order| order.checkout_id != cart_id)
-    {
-        orchestrator_observability::incr("ucp_mcp_idempotency_conflict_total");
-        return Err(Failure::Protocol {
-            status: StatusCode::CONFLICT,
-            rpc_code: UCP_PROTOCOL_ERROR,
-            code: "IDEMPOTENCY_CONFLICT".to_string(),
-            message: "Idempotency key reused with different payload".to_string(),
-        });
-    }
-    orchestrator_observability::incr("ucp_checkout_complete_total");
-    let checkout = UcpCartResponseDto::from(projection).into_checkout(&state.payment_handlers);
-    let checkout = ucp_checkout_with_outcome(state, checkout, &result).await?;
-    Ok(to_value(checkout))
 }
 
 /// A three-letter ISO 4217 code, upper-cased.

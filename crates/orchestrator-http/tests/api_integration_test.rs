@@ -814,65 +814,13 @@ async fn a2a_identity_link_returns_link_result_envelope() {
     );
 }
 
+/// ACP checkout sessions and carts are covered by `acp_rest_binding_test`;
+/// delegate payment keeps its earlier shape.
 #[tokio::test]
-async fn acp_checkout_session_lifecycle_and_delegate_payment() {
+async fn acp_delegate_payment_returns_the_psp_token() {
     let state = test_state_with_optional_providers();
     let app = app::app().with_state(state);
     let server = TestServer::new(app);
-
-    let create = serde_json::json!({
-        "merchant_id": "m1",
-        "currency": "USD",
-        "line_items": [{ "item": { "id": "SKU-1" }, "quantity": 1 }]
-    });
-    let created = server
-        .post("/api/v1/acp/checkout_sessions")
-        .add_header(
-            HeaderName::from_static("api-version"),
-            HeaderValue::from_static("2026-04-17"),
-        )
-        .add_header(
-            HeaderName::from_static("idempotency-key"),
-            HeaderValue::from_static("acp-create-1"),
-        )
-        .json(&create)
-        .await;
-    created.assert_status_ok();
-    let session: serde_json::Value = created.json();
-    let id = session["id"].as_str().expect("session id");
-    assert!(id.starts_with("cs_"));
-    assert_eq!(session["api_version"], "2026-04-17");
-
-    let got = server
-        .get(&format!("/api/v1/acp/checkout_sessions/{id}"))
-        .add_header(
-            HeaderName::from_static("api-version"),
-            HeaderValue::from_static("2026-04-17"),
-        )
-        .await;
-    got.assert_status_ok();
-
-    let complete = server
-        .post(&format!("/api/v1/acp/checkout_sessions/{id}/complete"))
-        .add_header(
-            HeaderName::from_static("api-version"),
-            HeaderValue::from_static("2026-04-17"),
-        )
-        .add_header(
-            HeaderName::from_static("idempotency-key"),
-            HeaderValue::from_static("acp-complete-header-1"),
-        )
-        .json(&serde_json::json!({
-            "tenant_id": "dev",
-            "merchant_id": "m1",
-            "idempotency_key": "acp-complete-1",
-            "payment_data": {
-                "token": "tok_acp",
-                "amount_minor": 1000
-            }
-        }))
-        .await;
-    assert_ne!(complete.status_code().as_u16(), 404);
 
     let delegated = server
         .post("/api/v1/acp/delegate_payment")
@@ -906,70 +854,10 @@ async fn acp_checkout_session_lifecycle_and_delegate_payment() {
 }
 
 #[tokio::test]
-async fn acp_post_routes_require_idempotency_key_header() {
+async fn acp_delegate_payment_requires_an_idempotency_key() {
     let state = test_state();
     let app = app::app().with_state(state);
     let server = TestServer::new(app);
-
-    let create_without_key = server
-        .post("/api/v1/acp/checkout_sessions")
-        .add_header(
-            HeaderName::from_static("api-version"),
-            HeaderValue::from_static("2026-04-17"),
-        )
-        .json(&serde_json::json!({
-            "merchant_id": "m1",
-            "currency": "USD",
-            "line_items": [{ "item": { "id": "SKU-1" }, "quantity": 1 }]
-        }))
-        .await;
-    assert_eq!(create_without_key.status_code().as_u16(), 400);
-    let create_error: serde_json::Value = create_without_key.json();
-    assert_eq!(create_error["code"], "idempotency_key_required");
-
-    let create_with_key = server
-        .post("/api/v1/acp/checkout_sessions")
-        .add_header(
-            HeaderName::from_static("api-version"),
-            HeaderValue::from_static("2026-04-17"),
-        )
-        .add_header(
-            HeaderName::from_static("idempotency-key"),
-            HeaderValue::from_static("acp-idem-create-1"),
-        )
-        .json(&serde_json::json!({
-            "merchant_id": "m1",
-            "currency": "USD",
-            "line_items": [{ "item": { "id": "SKU-1" }, "quantity": 1 }]
-        }))
-        .await;
-    create_with_key.assert_status_ok();
-    let session: serde_json::Value = create_with_key.json();
-    let id = session["id"].as_str().expect("session id");
-
-    let cancel_without_key = server
-        .post(&format!("/api/v1/acp/checkout_sessions/{id}/cancel"))
-        .add_header(
-            HeaderName::from_static("api-version"),
-            HeaderValue::from_static("2026-04-17"),
-        )
-        .await;
-    assert_eq!(cancel_without_key.status_code().as_u16(), 400);
-    let cancel_error: serde_json::Value = cancel_without_key.json();
-    assert_eq!(cancel_error["code"], "idempotency_key_required");
-
-    let cancel_with_key = server
-        .post(&format!("/api/v1/acp/checkout_sessions/{id}/cancel"))
-        .add_header(
-            HeaderName::from_static("api-version"),
-            HeaderValue::from_static("2026-04-17"),
-        )
-        .add_header(
-            HeaderName::from_static("idempotency-key"),
-            HeaderValue::from_static("acp-idem-cancel-1"),
-        )
-        .await;
-    cancel_with_key.assert_status_ok();
 
     let delegate_without_key = server
         .post("/api/v1/acp/delegate_payment")
@@ -985,101 +873,4 @@ async fn acp_post_routes_require_idempotency_key_header() {
     assert_eq!(delegate_without_key.status_code().as_u16(), 400);
     let delegate_error: serde_json::Value = delegate_without_key.json();
     assert_eq!(delegate_error["code"], "idempotency_key_required");
-}
-
-#[tokio::test]
-async fn acp_cart_create_get_update_and_cancel_lifecycle() {
-    let state = test_state();
-    let app = app::app().with_state(state);
-    let server = TestServer::new(app);
-
-    let create = server
-        .post("/api/v1/acp/carts")
-        .add_header(
-            HeaderName::from_static("api-version"),
-            HeaderValue::from_static("2026-04-17"),
-        )
-        .add_header(
-            HeaderName::from_static("idempotency-key"),
-            HeaderValue::from_static("acp-cart-create-1"),
-        )
-        .json(&serde_json::json!({
-            "merchant_id": "m1",
-            "currency": "USD",
-            "line_items": [{ "item": { "id": "SKU-1" }, "quantity": 1 }],
-            "buyer": { "email": "buyer@example.com" }
-        }))
-        .await;
-    create.assert_status_ok();
-    let cart: serde_json::Value = create.json();
-    let id = cart["id"].as_str().expect("cart id");
-    assert!(id.starts_with("cart_"));
-    assert_eq!(cart["status"], "active");
-    assert_eq!(cart["api_version"], "2026-04-17");
-    assert_eq!(cart["line_items"].as_array().unwrap().len(), 1);
-
-    let create_without_key = server
-        .post("/api/v1/acp/carts")
-        .add_header(
-            HeaderName::from_static("api-version"),
-            HeaderValue::from_static("2026-04-17"),
-        )
-        .json(&serde_json::json!({
-            "merchant_id": "m1",
-            "currency": "USD",
-            "line_items": []
-        }))
-        .await;
-    assert_eq!(create_without_key.status_code().as_u16(), 400);
-    let create_error: serde_json::Value = create_without_key.json();
-    assert_eq!(create_error["code"], "idempotency_key_required");
-
-    let got = server
-        .get(&format!("/api/v1/acp/carts/{id}"))
-        .add_header(
-            HeaderName::from_static("api-version"),
-            HeaderValue::from_static("2026-04-17"),
-        )
-        .await;
-    got.assert_status_ok();
-    let got_cart: serde_json::Value = got.json();
-    assert_eq!(got_cart["id"], id);
-
-    let updated = server
-        .put(&format!("/api/v1/acp/carts/{id}"))
-        .add_header(
-            HeaderName::from_static("api-version"),
-            HeaderValue::from_static("2026-04-17"),
-        )
-        .json(&serde_json::json!({
-            "line_items": [{ "item": { "id": "SKU-1" }, "quantity": 3 }]
-        }))
-        .await;
-    updated.assert_status_ok();
-    let updated_cart: serde_json::Value = updated.json();
-    assert_eq!(updated_cart["line_items"][0]["quantity"], 3);
-
-    let cancel_without_key = server
-        .post(&format!("/api/v1/acp/carts/{id}/cancel"))
-        .add_header(
-            HeaderName::from_static("api-version"),
-            HeaderValue::from_static("2026-04-17"),
-        )
-        .await;
-    assert_eq!(cancel_without_key.status_code().as_u16(), 400);
-
-    let cancelled = server
-        .post(&format!("/api/v1/acp/carts/{id}/cancel"))
-        .add_header(
-            HeaderName::from_static("api-version"),
-            HeaderValue::from_static("2026-04-17"),
-        )
-        .add_header(
-            HeaderName::from_static("idempotency-key"),
-            HeaderValue::from_static("acp-cart-cancel-1"),
-        )
-        .await;
-    cancelled.assert_status_ok();
-    let cancelled_cart: serde_json::Value = cancelled.json();
-    assert_eq!(cancelled_cart["status"], "canceled");
 }

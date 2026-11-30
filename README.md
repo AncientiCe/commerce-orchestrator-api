@@ -52,9 +52,9 @@ A merchant has one catalog and one payment provider. Instead of building every p
 
 | Protocol | Version | What the orchestrator serves |
 |----------|---------|------------------------------|
-| [UCP](https://ucp.dev) | `2026-08-25` (older profiles via `supported_versions`) | `/.well-known/ucp` business profile validated against the official schema, REST cart, checkout, catalog, order and fulfillment bindings, MCP binding for checkout, cart, catalog and order, embedded checkout handoff |
-| [ACP](https://github.com/agentic-commerce-protocol/agentic-commerce-protocol) | `2026-04-17` | Checkout sessions, carts and delegate payment under `/api/v1/acp/*`, plus `/.well-known/acp.json` |
-| [A2A](https://a2a-protocol.org) | `1.0` (`0.3` envelopes accepted) | Agent Card at `/.well-known/agent-card.json` and the HTTP+JSON `SendMessage` binding |
+| [UCP](https://ucp.dev) | `2026-08-25` (older profiles via `supported_versions`) | `/.well-known/ucp` business profile validated against the official schema, REST cart, checkout, catalog, order and fulfillment bindings, MCP binding for checkout, cart, catalog and order, A2A binding for checkout, embedded checkout handoff |
+| [ACP](https://github.com/agentic-commerce-protocol/agentic-commerce-protocol) | `2026-04-17` | Checkout sessions, carts and delegate payment under `/api/v1/acp/*`, the MCP binding for checkout sessions at `/api/v1/acp/mcp`, plus `/.well-known/acp.json` |
+| [A2A](https://a2a-protocol.org) | `1.0` (`0.3` envelopes and `message/send` accepted) | Agent Card at `/.well-known/agent-card.json`, `SendMessage` and `SendStreamingMessage` (SSE) over the HTTP+JSON and JSON-RPC bindings |
 | [MCP](https://modelcontextprotocol.io) | `2026-07-28` (plus `2025-11-25`, `2024-11-05`) | JSON-RPC tool server for cart, checkout, catalog and orders ([binding](docs/mcp-binding.md)) |
 | [AP2](https://ap2-protocol.org) | `0.2` | Mandate verification on checkout (`AP2_STRICT=1`) |
 | [MPP](https://mpp.dev) | `draft-httpauth-payment-01` | `402` `Payment` challenge, credential and receipt flow on REST checkout |

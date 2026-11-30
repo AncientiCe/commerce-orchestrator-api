@@ -45,6 +45,11 @@ pub enum ApiError {
     #[error("not found: {0}")]
     NotFound(String),
 
+    /// The request conflicts with earlier state, with a protocol-defined code
+    /// (e.g. `IDEMPOTENCY_CONFLICT` for a key spent on another checkout).
+    #[error("conflict: {0}")]
+    Conflict(String, String),
+
     #[error("orchestrator error: {0}")]
     Orchestrator(#[from] FacadeError),
 
@@ -70,6 +75,7 @@ impl ApiError {
             ),
             ApiError::Forbidden(msg) => (StatusCode::FORBIDDEN, "FORBIDDEN".into(), msg.clone()),
             ApiError::NotFound(msg) => (StatusCode::NOT_FOUND, "NOT_FOUND".into(), msg.clone()),
+            ApiError::Conflict(msg, code) => (StatusCode::CONFLICT, code.clone(), msg.clone()),
             ApiError::Orchestrator(e) => {
                 let (s, c) = orchestrator_error_to_http(e);
                 (s, c.to_string(), e.to_string())

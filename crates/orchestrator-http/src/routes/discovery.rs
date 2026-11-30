@@ -14,9 +14,7 @@ use crate::state::AppState;
 /// five minutes keeps key rotation and capability changes prompt.
 const PROFILE_CACHE_CONTROL: [(header::HeaderName, &str); 1] =
     [(header::CACHE_CONTROL, "public, max-age=300")];
-use orchestrator_api::{
-    build_acp_discovery_document, build_well_known_manifest_with_version, AdvertisedCapabilities,
-};
+use orchestrator_api::{build_acp_discovery_document, build_well_known_manifest_with_version};
 
 /// GET /.well-known/ucp — returns JSON manifest with version, services, capabilities, and rest_endpoint.
 /// No auth required; used by agents and clients for capability discovery.
@@ -24,17 +22,7 @@ pub async fn well_known_ucp(
     State(state): State<AppState>,
     Query(params): Query<DiscoveryQuery>,
 ) -> impl IntoResponse {
-    let advertised = AdvertisedCapabilities {
-        signing_keys: state
-            .signing
-            .as_ref()
-            .map(|keyring| keyring.public_jwks())
-            .unwrap_or_default(),
-        identity_linking: state.facade.supports_identity_linking(),
-        embedded_checkout: state.embedded_checkout().is_some(),
-        payment_handlers: state.payment_handlers.clone(),
-        payment_authentication: state.facade.supports_payment_authentication(),
-    };
+    let advertised = state.advertised_capabilities();
     let manifest = build_well_known_manifest_with_version(
         &state.discovery_base_url,
         params.ucp_version.as_deref(),
@@ -61,11 +49,15 @@ pub async fn well_known_ucp(
 pub(crate) const DISCOVERY_CACHE_CONTROL: [(header::HeaderName, &str); 1] = PROFILE_CACHE_CONTROL;
 
 pub async fn well_known_acp(State(state): State<AppState>) -> impl IntoResponse {
-    let document = build_acp_discovery_document(
+    let mut document = build_acp_discovery_document(
         &state.discovery_base_url,
         state.facade.supports_payment_delegation(),
     )
     .with_three_ds(state.facade.supports_payment_authentication());
+    // This crate serves ACP's MCP binding (`/api/v1/acp/mcp`) on every deployment.
+    document
+        .transports
+        .push(super::acp_mcp::ACP_MCP_TRANSPORT.to_string());
     orchestrator_observability::incr("acp_discovery_document_total");
     (PROFILE_CACHE_CONTROL, Json(document))
 }

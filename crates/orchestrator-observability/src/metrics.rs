@@ -42,6 +42,11 @@ struct QueueLabels {
     queue: String,
 }
 
+#[derive(Clone, Debug, Hash, PartialEq, Eq, prometheus_client::encoding::EncodeLabelSet)]
+struct StreamLabels {
+    stream: String,
+}
+
 struct MetricsRegistry {
     registry: Registry,
     event_counts: Family<EventLabels, Counter>,
@@ -52,6 +57,7 @@ struct MetricsRegistry {
     provider_circuit_state: Family<ProviderLabels, Gauge>,
     queue_depth: Family<QueueLabels, Gauge>,
     delivery_attempts: Family<OperationLabels, Histogram>,
+    open_streams: Family<StreamLabels, Gauge>,
 }
 
 impl MetricsRegistry {
@@ -113,6 +119,12 @@ impl MetricsRegistry {
             "Attempts made before a delivery settled, by operation and status",
             delivery_attempts.clone(),
         );
+        let open_streams: Family<StreamLabels, Gauge> = Family::default();
+        registry.register(
+            "orchestrator_open_streams",
+            "Response streams (such as A2A SSE) currently open, by stream",
+            open_streams.clone(),
+        );
         Self {
             registry,
             event_counts,
@@ -123,6 +135,7 @@ impl MetricsRegistry {
             provider_circuit_state,
             queue_depth,
             delivery_attempts,
+            open_streams,
         }
     }
 }
@@ -231,6 +244,50 @@ pub fn observe_delivery_attempts(operation: &str, status: &str, attempts: u32) {
         .observe(attempts as f64);
 }
 
+/// An open response stream, counted in `orchestrator_open_streams{stream}`
+/// from [`OpenStream::open`] until the value is dropped, however the stream ends.
+#[derive(Debug)]
+pub struct OpenStream {
+    stream: String,
+}
+
+impl OpenStream {
+    pub fn open(stream: &str) -> Self {
+        add_open_streams(stream, 1);
+        Self {
+            stream: stream.to_string(),
+        }
+    }
+}
+
+impl Drop for OpenStream {
+    fn drop(&mut self) {
+        add_open_streams(&self.stream, -1);
+    }
+}
+
+fn add_open_streams(stream: &str, delta: i64) {
+    let guard = METRICS.lock().expect("metrics lock");
+    guard
+        .open_streams
+        .get_or_create(&StreamLabels {
+            stream: stream.to_string(),
+        })
+        .inc_by(delta);
+}
+
+/// Read back the open stream gauge. Primarily for tests.
+pub fn get_open_streams(stream: &str) -> i64 {
+    let guard = METRICS.lock().expect("metrics lock");
+    let open = guard
+        .open_streams
+        .get_or_create(&StreamLabels {
+            stream: stream.to_string(),
+        })
+        .get();
+    open
+}
+
 pub fn render_prometheus() -> Result<String, String> {
     let guard = METRICS.lock().expect("metrics lock");
     let mut output = String::new();
@@ -241,6 +298,25 @@ pub fn render_prometheus() -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_open_stream_is_counted_until_its_guard_drops() {
+        assert_eq!(get_open_streams("gauge_check"), 0);
+        let first = OpenStream::open("gauge_check");
+        let second = OpenStream::open("gauge_check");
+        assert_eq!(get_open_streams("gauge_check"), 2);
+        drop(first);
+        assert_eq!(get_open_streams("gauge_check"), 1);
+        drop(second);
+        assert_eq!(get_open_streams("gauge_check"), 0);
+
+        let _held = OpenStream::open("gauge_check");
+        let exposition = render_prometheus().expect("render");
+        assert!(
+            exposition.contains("orchestrator_open_streams{stream=\"gauge_check\"} 1"),
+            "{exposition}"
+        );
+    }
 
     /// The OpenMetrics encoder appends `_total` to counter samples, so a family
     /// registered as `..._total` is exposed as `..._total_total`. Dashboards and
