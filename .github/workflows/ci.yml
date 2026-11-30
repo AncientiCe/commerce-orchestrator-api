@@ -42,6 +42,9 @@ jobs:
           cargo test -p orchestrator-http --test a2a_binding_test
           cargo test -p orchestrator-api --test authz_and_adapters
           cargo test -p orchestrator-http --test mpp_checkout_test
+          cargo test -p orchestrator-http --test ucp_payment_authentication_test
+          cargo test -p orchestrator-http --test acp_delegate_authentication_test
+          cargo test -p orchestrator-api --test payment_authentication
 
   postgres:
     name: Postgres backend (live database)

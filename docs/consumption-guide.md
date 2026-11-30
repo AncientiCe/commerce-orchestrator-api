@@ -107,7 +107,7 @@ Codes follow the UCP signatures specification:
 | `POST` | `/api/v1/ucp/checkout-sessions` | UCP REST binding: checkout session create. The envelope's root capability is `dev.ucp.shopping.checkout`. `/api/v1/ucp/checkout` is the older alias. |
 | `GET` | `/api/v1/ucp/checkout-sessions/:id` | UCP checkout session lookup (alias `/ucp/checkout/:id`). |
 | `PUT` | `/api/v1/ucp/checkout-sessions/:id` | UCP checkout session line update (alias `/ucp/checkout/:id`). |
-| `POST` | `/api/v1/ucp/checkout-sessions/:id/complete` | Complete UCP checkout (execute checkout) (alias `/ucp/checkout/:id/complete`). |
+| `POST` | `/api/v1/ucp/checkout-sessions/:id/complete` | Complete UCP checkout (execute checkout) (alias `/ucp/checkout/:id/complete`). May answer `status: authentication_required`; see [3DS2 step-up](#3ds2-step-up-ucp-actions-and-acp-delegate-authentication). |
 | `POST` | `/api/v1/ucp/checkout-sessions/:id/cancel` | Cancel UCP checkout session (alias `/ucp/checkout/:id/cancel`). |
 | `POST` | `/api/v1/ucp/checkout/:id/embedded-link` | UCP embedded transport: returns a short-lived handoff URL (`embedded_url`, `checkout_session_id`, `expires_at`) on the merchant's hosted page (`EMBEDDED_CHECKOUT_URL`). The `token` query parameter is an Ed25519 signature over `ucp-embedded-checkout:{session}:{expires}`, verifiable with the discovery JWK named by `kid`. 404 if the checkout does not exist; 501 `NOT_CONFIGURED` when no hosted page or signing key is configured. |
 | `POST` | `/api/v1/ucp/checkout/:id/fulfillment` | UCP fulfillment extension for a checkout session; same request/response shape as the cart fulfillment endpoint. |
@@ -116,7 +116,7 @@ Codes follow the UCP signatures specification:
 | `POST` | `/api/v1/acp/checkout_sessions` | ACP create checkout session. Requires `API-Version: 2026-04-17` and `Idempotency-Key`. |
 | `GET` | `/api/v1/acp/checkout_sessions/:id` | ACP get checkout session. |
 | `PUT` | `/api/v1/acp/checkout_sessions/:id` | ACP update checkout session lines. |
-| `POST` | `/api/v1/acp/checkout_sessions/:id/complete` | ACP complete session (checkout execute). Requires `Idempotency-Key`. |
+| `POST` | `/api/v1/acp/checkout_sessions/:id/complete` | ACP complete session (checkout execute). Requires `Idempotency-Key`. Send `authentication_result` to finish a 3DS2 step-up; see [3DS2 step-up](#3ds2-step-up-ucp-actions-and-acp-delegate-authentication). |
 | `POST` | `/api/v1/acp/checkout_sessions/:id/cancel` | ACP cancel session. Requires `Idempotency-Key`. |
 | `POST` | `/api/v1/acp/delegate_payment` | ACP delegate payment token exchange, performed by the configured PSP. Requires `Idempotency-Key`. Returns `501 NOT_CONFIGURED` when no delegation adapter is configured. |
 | `POST` | `/api/v1/acp/carts` | ACP Cart capability: create a pre-checkout cart. Requires `API-Version: 2026-04-17` and `Idempotency-Key`. |
@@ -305,13 +305,50 @@ sequenceDiagram
 
 UCP platforms that use MCP (UCP's `services/shopping/mcp.openrpc.json`) call the checkout, cart, catalog and order operations as MCP tools at `POST /api/v1/ucp/mcp`, listed in `/.well-known/ucp` as the `mcp` transport of `dev.ucp.shopping`. The tools run the same code as the REST binding and return the same UCP bodies, in `result.structuredContent`. Each call carries `arguments.meta["ucp-agent"].profile`; `complete_checkout`, `cancel_checkout` and `cancel_cart` also need a UUID `meta["idempotency-key"]`. See [MCP binding](mcp-binding.md#ucps-mcp-binding) for tools, errors and metrics.
 
+### 3DS2 step-up (UCP actions and ACP delegate authentication)
+
+When the payment provider wants the buyer authenticated with 3DS2 before it authorizes, the checkout pauses instead of failing. Nothing is charged until the authentication result is known, and the idempotency key keeps answering with the pending step-up. This only happens when the deployment's payment provider supports it, which discovery says: `dev.ucp.common.payment.authentication` in `/.well-known/ucp`, `capabilities.intervention_types: ["3ds"]` in `/.well-known/acp.json`. Test it in development with the mock tokens `tok_3ds_challenge` (challenge, then authenticated), `tok_3ds_device_data` (device data collection, then authenticated), `tok_3ds_pending` (never finishes) and `tok_3ds_denied`.
+
+**UCP (REST and MCP).** `complete_checkout` (MCP) returns the checkout with `status: complete_in_progress` and an action; REST complete returns `status: authentication_required` and `payment_state: authentication_pending` with an `authentication` object, and Get Checkout shows the same UCP checkout:
+
+```json
+{
+  "status": "complete_in_progress",
+  "actions": {
+    "dev.ucp.common.payment.three_ds_challenge": [
+      { "id": "three_ds_challenge-3ds_...", "config": { "payment_instrument_id": "pi_card_1", "url": "https://psp.example/3ds/..." } }
+    ]
+  },
+  "payment": { "instruments": [ { "id": "pi_card_1", "handler_id": "card", "type": "card", "selected": true } ] }
+}
+```
+
+Open `config.url` in the surface the extension describes (invisible for `device_data_collection`, buyer-facing for `three_ds_challenge`). After `action.done`, call Get Checkout (`GET /api/v1/ucp/checkout-sessions/:id` or `get_checkout`): it asks the provider for the result and answers `completed` with the `order`, or keeps `complete_in_progress` while the provider is still waiting, or returns the cart status with a `payment_failed` message if authentication failed. Do not call complete again while it is in progress. To point the action at your instrument over REST, send `payment_instrument_id` in the complete body.
+
+**ACP.** `POST .../complete` returns `status: authentication_required` with `authentication.acquirer_details` and `authentication.directory_server`, and `GET .../checkout_sessions/:id` shows `status: authentication_required`, `authentication_metadata` and a `requires_3ds` message. Run delegate authentication with your authentication provider, then complete again (new `Idempotency-Key`) with the result:
+
+```json
+{
+  "tenant_id": "t1", "merchant_id": "m1", "idempotency_key": "acp-complete-2",
+  "payment_data": { "token": "tok_...", "amount_minor": 1100 },
+  "authentication_result": {
+    "outcome": "authenticated",
+    "outcome_details": { "three_ds_cryptogram": "AAAB...", "electronic_commerce_indicator": "05", "transaction_id": "...", "version": "2.2.0" }
+  }
+}
+```
+
+Only `authenticated` and `attempt_acknowledged` lead to an order; other outcomes return `auth_failed` and the session shows a `payment_declined` message. `outcome_details` is required for `authenticated`, `attempt_acknowledged` and `informational` (`400` otherwise). Sending a result when nothing is pending returns `409 NO_PENDING_AUTHENTICATION`. Repeating the result returns the same outcome.
+
+A pause expires after 15 minutes (`timed_out`). A cart changed while the buyer authenticates is not charged (`auth_failed`).
+
 ### UCP response bodies
 
 Cart, checkout session, and order bodies validate against the UCP `2026-08-25` schemas (`shopping/cart.json`, `shopping/checkout.json`, `shopping/order.json`):
 
 - **`line_items[]`**: `item: { id, title, price }` (unit price in minor units), `quantity`, and `totals[]`. `title`, `unit_price_minor` and `total_minor` remain on cart and checkout lines as aliases.
 - **`totals[]`**: typed integer amounts in minor units — exactly one `subtotal` and one `total`, plus `discount` (negative, only when something was taken off), `fulfillment` (when a paid option is selected) and `tax`. The `*_minor` fields remain as aliases.
-- **Checkout `status`**: `incomplete` (empty or not yet started), `ready_for_complete`, or `canceled`. Checkout responses also carry `links[]` and the deployment's `ucp.payment_handlers`. Cart responses keep the orchestrator's `draft` / `checkout_ready` / `canceled`.
+- **Checkout `status`**: `incomplete` (empty or not yet started), `ready_for_complete`, `complete_in_progress` (paused for 3DS2, with `actions`), `completed` (after a 3DS2 checkout finished, with `order`), or `canceled`. Checkout responses also carry `links[]` and the deployment's `ucp.payment_handlers`. Cart responses keep the orchestrator's `draft` / `checkout_ready` / `canceled`.
 - **Orders**: `checkout_id` names the checkout session; each line has `quantity: { original, total, fulfilled }` and `status` (`processing`, `fulfilled`, or `removed` for a cancelled order); `fulfillment` is present with empty `expectations`/`events` (order history is in `events`).
 
 ### Fulfillment selection (POST /api/v1/ucp/cart/:id/fulfillment)
