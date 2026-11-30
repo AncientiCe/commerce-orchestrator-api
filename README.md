@@ -122,9 +122,15 @@ The [plug-and-deploy guide](docs/plug-and-deploy.md) walks through this end to e
 
 ## Documentation
 
+The guides are published as a searchable site at **<https://ancientice.github.io/commerce-orchestrator-api/>**. The same pages are in [`docs/`](docs/README.md).
+
 | Guide | Read it when you want to… |
 |-------|---------------------------|
+| [Getting started](docs/getting-started.md) | Go from a fresh clone to a server answering agent requests in about ten minutes |
+| [Architecture](docs/architecture.md) | Understand the crates, request flow, state machines, idempotency, outbox and signing |
+| [FAQ](docs/faq.md) | Decide whether it fits: scope, protocol versions, production readiness, licensing |
 | [Plug and deploy](docs/plug-and-deploy.md) | Connect your backends and deploy to staging and production |
+| [Provider API](docs/providers/README.md) | Implement the endpoints the orchestrator calls, from the OpenAPI 3.1 spec |
 | [Consumption guide](docs/consumption-guide.md) | Call the API: every endpoint, request and response shapes, auth, signing, errors, config |
 | [Consumer integration](docs/consumer-integration.md) | Understand the integration model (HTTP only, no library dependency) |
 | [MCP binding](docs/mcp-binding.md) | Connect an MCP client: transport, version negotiation, tools, resources |

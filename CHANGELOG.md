@@ -10,6 +10,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - **Demo catalog in development mode**: a local `orchestrator-server` started without `ENV=production` now serves three priced demo items (`demo-tee`, `demo-mug`, `demo-cap`), so the README quick start runs from catalog search to a completed order with plain `curl`. Previously the development catalog was empty and nothing could be added to a cart. A test runs the real binary through that flow, including the idempotent replay.
+- **Documentation site** at <https://ancientice.github.io/commerce-orchestrator-api/>: the guides in `docs/` built as an mdBook with search and rendered Mermaid diagrams, published to GitHub Pages by `.github/workflows/pages.yml`. Every link and anchor is checked on each pull request that touches the docs.
+- **New guides**: getting started (clone to a running server in about ten minutes), architecture (crates, request flow, cart and checkout state machines, idempotency, outbox and signing) and an FAQ.
+- **Provider OpenAPI spec**: `docs/providers/openapi.yaml` describes, as OpenAPI 3.1, every endpoint the orchestrator calls on your catalog, pricing, tax, geo, payment and receipt services and the optional fulfillment, delegation and identity linking services. A test drives the real adapters against it, so the spec fails CI if it drifts from what is sent.
 
 ### Fixed
 
@@ -17,6 +20,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`cargo run -p happy_path` completes again**: the example created its cart under one tenant and checked out under another, which tenant isolation rejects with `CartTenantMismatch`. A test now runs the example on every `cargo test`.
 - **Quick-start commands**: the README and plug-and-deploy guide used `cargo run -p orchestrator-server`, which names a binary rather than a package. The command is `cargo run -p orchestrator-http --bin orchestrator-server`.
 - **Local smoke test docs**: `plug-and-deploy.md` now says that development mode uses mock providers and ignores the `*_BASE_URL` settings; testing against your own providers needs `ENV=production`.
+- **Docs links and diagrams**: plug-and-deploy linked the deployment guide with a path that did not exist and was missing the catalog lookup, catalog search and fulfillment quote endpoints, and the MPP challenge sequence diagram in the consumption guide never rendered because of a semicolon in a message.
 - **License detection**: `LICENSE-APACHE` now holds the full Apache License 2.0 text instead of the short notice, so GitHub and license scanners recognise the dual license.
 
 ### Security
