@@ -27,17 +27,15 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use orchestrator_api::AuthContext;
-use orchestrator_core::contract::{
-    CartStatus, CheckoutRequest, CustomerHint, PaymentIntent, TransactionStatus,
-};
+use orchestrator_core::contract::CartStatus;
 use orchestrator_core::UCP_LATEST_VERSION;
 use orchestrator_mcp::MCP_SUPPORTED_VERSIONS;
 use serde_json::{json, Map, Value};
 
 use super::v1::{
-    load_ucp_cart, run_ucp_cancel_cart, run_ucp_cancel_checkout, run_ucp_create_cart,
-    run_ucp_create_checkout, run_ucp_get_cart, run_ucp_get_checkout, run_ucp_get_order,
-    run_ucp_update_cart, run_ucp_update_checkout, start_ucp_checkout,
+    load_ucp_cart, run_ucp_cancel_cart, run_ucp_cancel_checkout, run_ucp_complete_checkout,
+    run_ucp_create_cart, run_ucp_create_checkout, run_ucp_get_cart, run_ucp_get_checkout,
+    run_ucp_get_order, run_ucp_update_cart, run_ucp_update_checkout,
 };
 use crate::auth::AuthContextExtractor;
 use crate::dto::{UcpCartRequestDto, UcpCartResponseDto, UcpEnvelopeDto};
@@ -503,7 +501,13 @@ async fn run_tool(
         "complete_checkout" => {
             let id = existing_id(id()?)?;
             let key = idempotency_key.unwrap_or_default();
-            complete_checkout(state, auth, &id, &arguments["checkout"], key).await?
+            run_ucp_complete_checkout(state, auth, &id, &arguments["checkout"], key)
+                .await
+                .inspect_err(|error| {
+                    if matches!(error, ApiError::Conflict(..)) {
+                        orchestrator_observability::incr("ucp_mcp_idempotency_conflict_total");
+                    }
+                })?
         }
         "cancel_checkout" => {
             let id = existing_id(id()?)?;
@@ -589,105 +593,6 @@ fn idempotency_key(meta: &Value, required: bool) -> Result<Option<String>, Failu
                 Failure::InvalidParams("meta[\"idempotency-key\"] must be a UUID".to_string())
             }),
     }
-}
-
-/// UCP Complete Checkout: pay with the checkout's payment instrument and place
-/// the order. The idempotency key is the checkout runner's, so a retry replays
-/// the first outcome; a key already spent on another checkout is a conflict.
-async fn complete_checkout(
-    state: &AppState,
-    auth: &AuthContext,
-    id: &str,
-    checkout: &Value,
-    idempotency_key: String,
-) -> Result<Value, Failure> {
-    let mut projection = load_ucp_cart(state, auth, id).await?;
-    if projection.status == CartStatus::Draft {
-        projection = start_ucp_checkout(state, auth, projection).await?;
-    }
-    let instrument = &checkout["payment"]["instruments"][0];
-    let token = instrument["credential"]["token"].as_str().ok_or_else(|| {
-        Failure::business(
-            "missing",
-            "checkout.payment.instruments[0].credential.token is required",
-            "recoverable",
-        )
-    })?;
-    let buyer = &checkout["buyer"];
-    let full_name = [buyer["first_name"].as_str(), buyer["last_name"].as_str()]
-        .into_iter()
-        .flatten()
-        .collect::<Vec<_>>()
-        .join(" ");
-    let cart_id = projection.cart_id;
-    let request = CheckoutRequest {
-        tenant_id: auth.tenant_id.clone(),
-        merchant_id: projection.merchant_id.clone(),
-        cart_id,
-        cart_version: projection.version,
-        currency: projection.currency.clone(),
-        customer: buyer.is_object().then(|| CustomerHint {
-            email: buyer["email"].as_str().map(str::to_string),
-            full_name: (!full_name.is_empty()).then_some(full_name),
-        }),
-        location: None,
-        payment_intent: PaymentIntent {
-            amount_minor: projection.total_minor,
-            token_or_reference: token.to_string(),
-            ap2_consent_proof: None,
-            payment_handler_id: instrument["handler_id"].as_str().map(str::to_string),
-            payment_method_type: None,
-            mpp_method: None,
-            mpp_intent: None,
-        },
-        idempotency_key,
-    };
-    let result = state
-        .facade
-        .execute_checkout_authorized(auth, request)
-        .await
-        .map_err(ApiError::from)?;
-    let order = match &result.order_id {
-        Some(order_id) => state
-            .facade
-            .get_order(order_id)
-            .await
-            .map_err(ApiError::from)?,
-        None => None,
-    };
-    if order
-        .as_ref()
-        .is_some_and(|order| order.checkout_id != cart_id)
-    {
-        orchestrator_observability::incr("ucp_mcp_idempotency_conflict_total");
-        return Err(Failure::Protocol {
-            status: StatusCode::CONFLICT,
-            rpc_code: UCP_PROTOCOL_ERROR,
-            code: "IDEMPOTENCY_CONFLICT".to_string(),
-            message: "Idempotency key reused with different payload".to_string(),
-        });
-    }
-    orchestrator_observability::incr("ucp_checkout_complete_total");
-    let mut payload =
-        to_value(UcpCartResponseDto::from(projection).into_checkout(&state.payment_handlers));
-    match (result.status, order) {
-        (TransactionStatus::Completed, Some(order)) => {
-            payload["status"] = json!("completed");
-            payload["order"] = json!({
-                "id": order.order_id,
-                "permalink_url": absolute_url(&state.discovery_base_url, &order.permalink_url),
-            });
-        }
-        (status, _) => {
-            payload["messages"] = json!([{
-                "type": "error",
-                "code": "payment_failed",
-                "content": format!("checkout ended {status:?}"),
-                "severity": "recoverable",
-            }]);
-        }
-    }
-    Ok(payload)
 }
 
 /// A three-letter ISO 4217 code, upper-cased.
@@ -829,14 +734,6 @@ async fn get_product(state: &AppState, catalog: &Value) -> Result<Value, Failure
         "ucp": catalog_envelope("dev.ucp.shopping.catalog.lookup"),
         "product": ucp_product(item, &currency, None),
     }))
-}
-
-fn absolute_url(base: &str, path: &str) -> String {
-    if path.starts_with("http://") || path.starts_with("https://") {
-        path.to_string()
-    } else {
-        format!("{}{}", base.trim_end_matches('/'), path)
-    }
 }
 
 fn rpc_result(id: Value, result: Value) -> Response {
