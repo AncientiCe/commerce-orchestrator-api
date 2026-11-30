@@ -223,6 +223,9 @@ sequenceDiagram
   participant Facade as OrchestratorFacade
   Agent->>MCP: tools/call create_checkout {meta, checkout}
   MCP->>MCP: meta.ucp-agent.profile is a URL?
+  opt UCP_PROFILE_NEGOTIATION lenient or strict
+    MCP->>MCP: fetch or reuse platform profile, intersect capabilities
+  end
   MCP->>Core: run_ucp_create_checkout
   Core->>Facade: create cart, add lines, start checkout
   Facade-->>Core: projection
@@ -286,7 +289,7 @@ Every request carries `meta`:
 }
 ```
 
-The platform profile URL is checked for shape only; it is not fetched, and capabilities are not negotiated against it yet.
+With `UCP_PROFILE_NEGOTIATION` set to `lenient` or `strict`, the platform profile is fetched (HTTPS only), cached, and negotiated exactly as on the REST binding: the result's `ucp.capabilities` lists only capabilities in the intersection. With the default `off`, the profile URL is checked for shape only and not fetched. See [Platform profile negotiation](consumption-guide.md#platform-profile-negotiation-ucp-agent).
 
 ### Results
 
@@ -318,6 +321,11 @@ A result holds the UCP payload twice: as `structuredContent`, and serialized as 
 | Unknown checkout, cart or order | Result; `structuredContent` is a UCP error response: `ucp.status: error`, `messages[0].code: not_found`, `severity: unrecoverable` |
 | Validation or payment failure | Result with a UCP error response, `severity: recoverable` (`payment_failed`, `validation_error`, ...) |
 | `meta["ucp-agent"].profile` missing or not a URL | HTTP `400`, `-32001`, `data.code: invalid_profile_url` |
+| Negotiation enabled, profile not HTTPS or resolving to a private address | HTTP `400`, `-32001`, `data.code: invalid_profile_url` (`strict` only) |
+| Negotiation enabled, profile cannot be fetched | HTTP `424`, `-32001`, `data.code: profile_unreachable` (`strict` only) |
+| Negotiation enabled, profile is not a valid platform profile | HTTP `422`, `-32001`, `data.code: profile_malformed` (`strict` only) |
+| Negotiation enabled, platform's `ucp.version` not supported | HTTP `422`, `-32001`, `data.code: version_unsupported` (`strict` only) |
+| Negotiation enabled, the tool's capability is not in the intersection | Result; `structuredContent` is a UCP error response with `code: capabilities_incompatible` (`strict` only) |
 | Missing argument, missing or non-UUID idempotency key, unknown tool | `-32602` |
 | No or invalid bearer token | HTTP `401`, `-32000` |
 | Another tenant's cart, checkout or order | HTTP `403`, `-32000`, `data.code: TENANT_MISMATCH` (`FORBIDDEN` for orders) |
@@ -332,7 +340,7 @@ A result holds the UCP payload twice: as `structuredContent`, and serialized as 
 
 ### Metrics
 
-Each tool call records `orchestrator_operation_calls_total` and `orchestrator_operation_latency_seconds` with `operation="ucp_mcp_<tool>"` and `status` set to `success` or the error kind (`not_found`, `tenant_mismatch`, `invalid_params`, `invalid_profile_url`, `idempotency_conflict`, ...). Counters `ucp_mcp_tools_list_total`, `ucp_mcp_initialize_total`, `ucp_mcp_idempotency_conflict_total`, `ucp_mcp_parse_error_total` and `ucp_mcp_version_unsupported_total` cover the rest. Tool calls also increment the same `ucp_cart_*` / `ucp_checkout_*` / `ucp_order_*` counters as the REST binding.
+Each tool call records `orchestrator_operation_calls_total` and `orchestrator_operation_latency_seconds` with `operation="ucp_mcp_<tool>"` and `status` set to `success` or the error kind (`not_found`, `tenant_mismatch`, `invalid_params`, `invalid_profile_url`, `profile_unreachable`, `version_unsupported`, `idempotency_conflict`, ...). Negotiation itself is recorded as `operation="ucp_negotiation_mcp"` (see the consumption guide). Counters `ucp_mcp_tools_list_total`, `ucp_mcp_initialize_total`, `ucp_mcp_idempotency_conflict_total`, `ucp_mcp_parse_error_total` and `ucp_mcp_version_unsupported_total` cover the rest. Tool calls also increment the same `ucp_cart_*` / `ucp_checkout_*` / `ucp_order_*` counters as the REST binding.
 
 ## Relationship to ACP's MCP binding
 

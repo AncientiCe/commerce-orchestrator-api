@@ -305,6 +305,59 @@ sequenceDiagram
 
 UCP platforms that use MCP (UCP's `services/shopping/mcp.openrpc.json`) call the checkout, cart, catalog and order operations as MCP tools at `POST /api/v1/ucp/mcp`, listed in `/.well-known/ucp` as the `mcp` transport of `dev.ucp.shopping`. The tools run the same code as the REST binding and return the same UCP bodies, in `result.structuredContent`. Each call carries `arguments.meta["ucp-agent"].profile`; `complete_checkout`, `cancel_checkout` and `cancel_cart` also need a UUID `meta["idempotency-key"]`. See [MCP binding](mcp-binding.md#ucps-mcp-binding) for tools, errors and metrics.
 
+### Platform profile negotiation (UCP-Agent)
+
+UCP platforms name their own profile on every request: the `UCP-Agent` header on the REST binding, and `meta["ucp-agent"].profile` on the [MCP binding](mcp-binding.md#ucps-mcp-binding).
+
+```http
+POST /api/v1/ucp/checkout-sessions
+UCP-Agent: profile="https://platform.example/profiles/shopping-agent.json"
+```
+
+The header is an RFC 8941 dictionary; only its `profile` string is read. What the orchestrator does with it depends on `UCP_PROFILE_NEGOTIATION`:
+
+| Mode | Behaviour |
+|------|-----------|
+| `off` (default) | Nothing is fetched. Responses list every capability the operation uses, as before. The MCP binding still requires an http(s) profile URL. |
+| `lenient` | The profile is fetched and negotiated. When that works, responses list only negotiated capabilities. When it fails (no header, unreachable, malformed, unsupported version, operation outside the intersection), the failure is counted and the request proceeds unnegotiated. Use it to see what `strict` would refuse before you switch. |
+| `strict` | UCP `2026-08-25` behaviour: every failure refuses the request with the errors below. |
+
+```mermaid
+sequenceDiagram
+  participant P as UCP platform
+  participant O as Orchestrator
+  participant PP as Platform profile host
+  P->>O: request + UCP-Agent profile URL
+  alt profile cached (60 s to 1 h)
+    O->>O: reuse cached profile
+  else
+    O->>PP: GET profile (HTTPS, public address, no redirects, 5 s, 256 KiB)
+    PP-->>O: profile + Cache-Control max-age
+  end
+  O->>O: check ucp.version, intersect capabilities
+  O-->>P: response whose ucp.capabilities lists only negotiated capabilities
+```
+
+**Version.** The platform's `ucp.version` must be `2026-08-25` or one of the older versions in our profile's `supported_versions` (`2026-04-08`, `2026-01-23`, `2026-01-11`). Capabilities match only at equal versions, and this deployment serves its capabilities at `2026-08-25`, so a platform must list `2026-08-25` capability versions to negotiate any.
+
+**Intersection.** A capability is negotiated when both profiles declare it with a common version; the highest common version is used. Extensions (`discount`, `fulfillment`) are dropped when none of the capabilities they extend survived, repeatedly until nothing changes. An operation whose own capability (`checkout`, `cart`, `order`, `catalog.search`, `catalog.lookup`) is not negotiated gets a `capabilities_incompatible` error in `strict` mode.
+
+**Errors** (`strict`):
+
+| Situation | REST | MCP |
+|-----------|------|-----|
+| No `UCP-Agent` header, malformed header, URL not HTTPS, or a host resolving to a private or special-use address | `400 {"code":"invalid_profile_url","content":"..."}` | HTTP `400`, `-32001`, `data.code: invalid_profile_url` |
+| Profile cannot be fetched (DNS, connect, timeout, non-`200`, redirect) | `424`, `profile_unreachable` | HTTP `424`, `-32001` |
+| Profile is not a platform profile (`ucp.version`, `ucp.services`, `ucp.payment_handlers` required) or too large | `422`, `profile_malformed` | HTTP `422`, `-32001` |
+| Platform's `ucp.version` not supported | `422`, `version_unsupported` | HTTP `422`, `-32001` |
+| The operation's capability is not in the intersection | `200` with a UCP error response: `ucp.status: error`, `messages[0].code: capabilities_incompatible` | Result with the same UCP error response |
+
+**Caching.** A profile is reused for its `Cache-Control: max-age`, at least 60 s and at most 1 h; a failed fetch is retried after 15 s. Up to 256 profile URLs are cached per replica.
+
+**Fetch safety.** Profile URLs come from callers, so the fetch accepts only `https` URLs without credentials or fragments, resolves the host once and refuses loopback, private, link-local (including `169.254.169.254`), CGNAT, documentation, multicast and other special-use addresses, then connects only to the checked addresses. It follows no redirects, uses no proxy, times out after 3 s (connect) / 5 s (total), and stops reading at 256 KiB. Requests that fail authentication never cause a fetch. The pod needs egress on port 443 to platforms' profile hosts (the shipped NetworkPolicy allows it).
+
+**Metrics.** `orchestrator_operation_calls_total` / `orchestrator_operation_latency_seconds` with `operation="ucp_negotiation_rest"` or `"ucp_negotiation_mcp"` and `status` = `negotiated`, `invalid_profile_url`, `profile_unreachable`, `profile_malformed` or `version_unsupported`; `operation="ucp_profile_fetch"` with `status` = `success`, `invalid_url`, `prohibited_address`, `unreachable`, `http_status`, `too_large` (fetch latency); counters `ucp_negotiation_total`, `ucp_profile_cache_hit_total`, `ucp_profile_cache_miss_total`, `ucp_negotiation_capabilities_incompatible_total` and `ucp_negotiation_lenient_bypass_total`.
+
 ### UCP response bodies
 
 Cart, checkout session, and order bodies validate against the UCP `2026-08-25` schemas (`shopping/cart.json`, `shopping/checkout.json`, `shopping/order.json`):
@@ -458,7 +511,7 @@ The orchestrator is a middleware API layer. Operators configure where each downs
 | `RECEIPT_BASE_URL` | Receipt service base URL. |
 | `UCP_SIGNING_KEY_ID`, `UCP_SIGNING_KEY` | Signing material (Ed25519 seed, or P-256 scalar with `UCP_SIGNING_KEY_ALG=ES256`); production will not start without them. |
 
-Optional: `AUTH_TENANT_ID`, `AUTH_CALLER_ID` (default `prod` for static mode), `AP2_TRUSTED_ISSUERS` (comma-separated allowlist for strict AP2 issuer checks and JWT issuer checks), `UCP_SIGNING_KEY_ALG`, `UCP_SIGNING_PREVIOUS_KEYS`, `UCP_AGENT_KEYS`, `UCP_AGENT_JWKS`, and `UCP_PAYMENT_HANDLERS` (see [Message signing](#message-signing-ucp-rfc-9421)), `FULFILLMENT_BASE_URL`, `PAYMENT_DELEGATION_BASE_URL`, `IDENTITY_LINK_BASE_URL`, `EMBEDDED_CHECKOUT_URL`, `UCP_DEFAULT_MERCHANT_ID` (merchant for UCP carts and checkouts whose body has no `merchant_id`; a body value wins) and `UCP_CATALOG_CURRENCY` (ISO 4217 currency for UCP catalog prices when the request has no `context.currency`). Capabilities backed by an optional service are advertised only when that service is configured; the endpoint returns `501` with `code: NOT_CONFIGURED` otherwise. Config can be loaded from a file (`CONFIG_FILE` or `config.yaml`) with env overrides.
+Optional: `AUTH_TENANT_ID`, `AUTH_CALLER_ID` (default `prod` for static mode), `AP2_TRUSTED_ISSUERS` (comma-separated allowlist for strict AP2 issuer checks and JWT issuer checks), `UCP_SIGNING_KEY_ALG`, `UCP_SIGNING_PREVIOUS_KEYS`, `UCP_AGENT_KEYS`, `UCP_AGENT_JWKS`, and `UCP_PAYMENT_HANDLERS` (see [Message signing](#message-signing-ucp-rfc-9421)), `FULFILLMENT_BASE_URL`, `PAYMENT_DELEGATION_BASE_URL`, `IDENTITY_LINK_BASE_URL`, `EMBEDDED_CHECKOUT_URL`, `UCP_DEFAULT_MERCHANT_ID` (merchant for UCP carts and checkouts whose body has no `merchant_id`; a body value wins) `UCP_CATALOG_CURRENCY` (ISO 4217 currency for UCP catalog prices when the request has no `context.currency`) and `UCP_PROFILE_NEGOTIATION` (`off`, `lenient` or `strict`; see [Platform profile negotiation](#platform-profile-negotiation-ucp-agent)). Capabilities backed by an optional service are advertised only when that service is configured; the endpoint returns `501` with `code: NOT_CONFIGURED` otherwise. Config can be loaded from a file (`CONFIG_FILE` or `config.yaml`) with env overrides.
 
 AP2 note: this release aligns with AP2 **0.2** (closed mandates plus optional open/HNP mandates with amount and currency constraints). Strict mode remains fail-closed.
 

@@ -30,6 +30,10 @@ data:
   # and checkouts (REST and MCP), and the currency for UCP catalog prices.
   # UCP_DEFAULT_MERCHANT_ID: "shop-main"
   # UCP_CATALOG_CURRENCY: "USD"
+  # UCP platform profile negotiation: off (default), lenient (fetch and
+  # negotiate, never refuse) or strict (refuse as UCP requires). Needs egress
+  # on 443 to the platforms' profile hosts.
+  # UCP_PROFILE_NEGOTIATION: "lenient"
   # UCP_PAYMENT_HANDLERS: '{"com.example.tokenizer":[{"id":"tok","version":"2026-08-25","spec":"https://example.com/spec","schema":"https://example.com/schema.json"}]}'
   # Outbox processor: poll interval, batch size, and shutdown drain budget.
   OUTBOX_INTERVAL_MS: "1000"

@@ -40,6 +40,9 @@ config:
   # (which send no merchant or currency):
   #   UCP_DEFAULT_MERCHANT_ID: "shop-main"
   #   UCP_CATALOG_CURRENCY: "USD"
+  # UCP platform profile negotiation (off by default; lenient never refuses,
+  # strict refuses as UCP requires). Needs egress on 443 to platform hosts:
+  #   UCP_PROFILE_NEGOTIATION: "lenient"
   extraEnv: {}
 
 # Downstream provider base URLs (no trailing slash). The six required ones
