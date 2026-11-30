@@ -231,18 +231,23 @@ sequenceDiagram
 
 | Tool | Arguments | Result |
 |---|---|---|
-| `create_checkout` | `meta`, `checkout` (`currency`, `line_items[]`; plus the orchestrator's `merchant_id`) | Checkout (`ready_for_complete` when it has lines) |
+| `create_checkout` | `meta`, `checkout` (`currency`, `line_items[]`; optional `merchant_id`, see below) | Checkout (`ready_for_complete` when it has lines) |
 | `get_checkout` | `meta`, `id` | Checkout |
 | `update_checkout` | `meta`, `id`, `checkout` (full replacement of `line_items[]`; lines keep their `id`) | Checkout |
 | `complete_checkout` | `meta` with `idempotency-key`, `id`, `checkout.payment.instruments[0]` (`handler_id`, `credential.token`), optional `checkout.buyer` | Checkout with `status: completed` and `order { id, permalink_url }` |
 | `cancel_checkout` | `meta` with `idempotency-key`, `id` | Checkout with `status: canceled` |
-| `create_cart` | `meta`, `cart` (`currency`, `line_items[]`; plus `merchant_id`) | Cart |
+| `create_cart` | `meta`, `cart` (`currency`, `line_items[]`; optional `merchant_id`) | Cart |
 | `get_cart` | `meta`, `id` | Cart |
 | `update_cart` | `meta`, `id`, `cart` | Cart |
 | `cancel_cart` | `meta` with `idempotency-key`, `id` | Cart with `status: canceled` |
 | `get_order` | `meta`, `id` | Order |
+| `search_catalog` | `meta`, `catalog` (`query`, optional `context.currency`) | Search response: `products[]` |
+| `lookup_catalog` | `meta`, `catalog` (`ids[]`, optional `context.currency`) | Lookup response: `products[]`, each variant with `inputs[]`; ids that match nothing are `not_found` warnings in `messages[]` |
+| `get_product` | `meta`, `catalog` (`id`, optional `context.currency`) | `product`, or a `not_found` error response |
 
-The catalog tools (`search_catalog`, `lookup_catalog`, `get_product`) are not served yet; use the REST catalog binding.
+**Merchant.** UCP has no merchant field, so a cart or checkout is created for the body's `merchant_id` when it has one (an orchestrator extension), else for `UCP_DEFAULT_MERCHANT_ID`. With neither, the result is a UCP error response with code `merchant_required` (REST: `400 MERCHANT_REQUIRED`).
+
+**Catalog currency.** Each catalog item becomes a UCP product with one variant whose `price` is the item's minor-unit amount. The catalog provider returns no currency, so prices are given in the request's `context.currency` when present, else `UCP_CATALOG_CURRENCY`. With neither, the result is a UCP error response with code `currency_required`; a `context.currency` that is not a three-letter code gets `invalid_currency`. Search `filters` and `pagination` are not applied: every match is returned.
 
 Every request carries `meta`:
 

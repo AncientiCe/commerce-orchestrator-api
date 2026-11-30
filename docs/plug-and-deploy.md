@@ -119,6 +119,8 @@ Configure the server with these (see also [Consumption guide – Config referenc
 | `MPP_REALM` | No | Realm named in MPP challenges. Defaults to the host of `PUBLIC_BASE_URL`; startup fails if neither is set while `MPP_CHALLENGE_SECRET` is. | `shop.example.com` |
 | `MPP_CHALLENGE_TTL_SECS` | No | How long an MPP challenge stays answerable, 1–3600. Default `300`. | `300` |
 | `UCP_PAYMENT_HANDLERS` | No | Your payment providers' UCP handlers, published as `ucp.payment_handlers`: JSON object keyed by reverse-DNS handler name, each an array of entries with `id` and a `YYYY-MM-DD` `version` (plus `spec`, `schema`, `available_instruments`, `config` as the handler defines). Validated at startup; unset publishes `{}`. | `{"com.example.tokenizer":[{"id":"tok","version":"2026-08-25",...}]}` |
+| `UCP_DEFAULT_MERCHANT_ID` | No | Merchant for UCP carts and checkouts (REST and MCP) whose body has no `merchant_id`; UCP itself has no merchant field. A body `merchant_id` wins. Unset, such requests get `MERCHANT_REQUIRED`. | `shop-main` |
+| `UCP_CATALOG_CURRENCY` | No | ISO 4217 currency for UCP catalog prices on the MCP binding when the request has no `context.currency` (which wins). Validated at startup. Unset, such requests get a `currency_required` error. | `USD` |
 | `FULFILLMENT_BASE_URL` | No | Shipping rate service. Without it the built-in static rate table is used. | `http://fulfillment:8080` |
 | `MIGRATE_ONLY` | No | `true` applies pending migrations and exits, same as passing `--migrate`. Used by the migration Job. | `true` |
 | `BIND_ADDR` | No | Listen address. | `0.0.0.0:8080` |

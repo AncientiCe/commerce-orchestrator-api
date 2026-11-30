@@ -9,7 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- **UCP MCP binding**: UCP platforms that speak MCP can drive checkout, cart and order through `POST /api/v1/ucp/mcp`, which implements UCP `2026-08-25` `services/shopping/mcp.openrpc.json` (`create_checkout`, `get_checkout`, `update_checkout`, `complete_checkout`, `cancel_checkout`, `create_cart`, `get_cart`, `update_cart`, `cancel_cart`, `get_order`). `/.well-known/ucp` lists it as the `mcp` transport of `dev.ucp.shopping`. Tool definitions come from the official OpenRPC file, results validate against the UCP schemas, and the tools share their code with the REST binding. The native MCP server at `/api/v1/mcp/message` is unchanged. Catalog tools are not served yet. See [MCP binding](docs/mcp-binding.md#ucps-mcp-binding).
+- **UCP MCP binding**: UCP platforms that speak MCP can drive checkout, cart, catalog and order through `POST /api/v1/ucp/mcp`, which implements UCP `2026-08-25` `services/shopping/mcp.openrpc.json` (`create_checkout`, `get_checkout`, `update_checkout`, `complete_checkout`, `cancel_checkout`, `create_cart`, `get_cart`, `update_cart`, `cancel_cart`, `get_order`, `search_catalog`, `lookup_catalog`, `get_product`). `/.well-known/ucp` lists it as the `mcp` transport of `dev.ucp.shopping`. Tool definitions come from the official OpenRPC file, results validate against the UCP schemas, and the tools share their code with the REST binding. The native MCP server at `/api/v1/mcp/message` is unchanged. See [MCP binding](docs/mcp-binding.md#ucps-mcp-binding).
+- **`UCP_DEFAULT_MERCHANT_ID`**: UCP carts and checkouts (REST and MCP) no longer need the non-UCP `merchant_id` field when this is set; a body `merchant_id` still wins. Without either, the error is now `400 MERCHANT_REQUIRED` (was `BAD_REQUEST`).
+- **`UCP_CATALOG_CURRENCY`**: currency for UCP catalog prices when the request has no `context.currency`.
 
 ### Fixed
 
