@@ -67,7 +67,8 @@ async fn the_agent_card_has_every_required_field() {
             "protocolVersion": "1.0",
         }])
     );
-    assert_eq!(card["capabilities"]["streaming"], false);
+    assert_eq!(card["capabilities"]["streaming"], true);
+    assert_eq!(card["capabilities"]["extendedAgentCard"], false);
     assert_eq!(card["capabilities"]["pushNotifications"], false);
     assert_eq!(
         card["defaultInputModes"],
@@ -286,6 +287,15 @@ async fn tasks_are_never_created_so_task_operations_report_not_found() {
             .post("/api/v1/a2a/tasks/task-1:cancel")
             .add_header("a2a-version", "1.0")
             .await,
+        // SubscribeToTask: the spec text says POST, a2a.proto says GET.
+        server
+            .post("/api/v1/a2a/tasks/task-1:subscribe")
+            .add_header("a2a-version", "1.0")
+            .await,
+        server
+            .get("/api/v1/a2a/tasks/task-1:subscribe")
+            .add_header("a2a-version", "1.0")
+            .await,
     ] {
         assert_eq!(response.status_code().as_u16(), 404);
         let body: serde_json::Value = serde_json::from_slice(response.as_bytes()).unwrap();
@@ -300,4 +310,153 @@ async fn the_legacy_envelope_routes_still_work() {
         .json(&create_cart_data())
         .await
         .assert_status_ok();
+}
+
+fn stream(server: &TestServer, body: serde_json::Value) -> TestRequest {
+    server
+        .post("/api/v1/a2a/message:stream")
+        .add_header("a2a-version", "1.0")
+        .add_header("content-type", "application/a2a+json")
+        .bytes(serde_json::to_vec(&body).unwrap().into())
+}
+
+/// The `data:` payloads of an SSE body, one per event.
+fn sse_events(body: &str) -> Vec<serde_json::Value> {
+    body.split("\n\n")
+        .filter(|event| !event.trim().is_empty())
+        .map(|event| {
+            let data: String = event
+                .lines()
+                .filter_map(|line| line.strip_prefix("data:"))
+                .map(str::trim_start)
+                .collect();
+            serde_json::from_str(&data).unwrap_or_else(|e| panic!("event {event:?}: {e}"))
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn send_streaming_message_streams_exactly_one_agent_message_then_closes() {
+    let response = stream(&server(), message(Some("ctx-s"), create_cart_data())).await;
+    response.assert_status_ok();
+    assert!(response.headers()["content-type"]
+        .to_str()
+        .unwrap()
+        .starts_with("text/event-stream"));
+    let events = sse_events(&response.text());
+    assert_eq!(
+        events.len(),
+        1,
+        "a Message stream holds exactly one Message"
+    );
+    let event = &events[0];
+    assert_eq!(
+        event.as_object().unwrap().keys().collect::<Vec<_>>(),
+        vec!["message"],
+        "a StreamResponse sets exactly one payload"
+    );
+    let reply = &event["message"];
+    assert_eq!(reply["role"], "ROLE_AGENT");
+    assert_eq!(reply["contextId"], "ctx-s");
+    assert!(reply["parts"][0]["data"]["cart_id"].is_string());
+}
+
+#[tokio::test]
+async fn send_streaming_message_reports_failures_before_the_stream_opens() {
+    let server = server();
+    let wrong_version = server
+        .post("/api/v1/a2a/message:stream")
+        .add_header("a2a-version", "0.3")
+        .json(&message(None, create_cart_data()))
+        .await;
+    assert_eq!(wrong_version.status_code().as_u16(), 400);
+    let body: serde_json::Value = serde_json::from_slice(wrong_version.as_bytes()).unwrap();
+    assert_eq!(reason(&body), "VERSION_NOT_SUPPORTED");
+
+    let missing = stream(
+        &server,
+        message(
+            None,
+            serde_json::json!({
+                "capability": "dev.ucp.order.query",
+                "payload": { "order_id": "ord_missing" },
+            }),
+        ),
+    )
+    .await;
+    assert_eq!(missing.status_code().as_u16(), 404);
+    assert_eq!(
+        missing.headers()["content-type"].to_str().unwrap(),
+        "application/a2a+json"
+    );
+}
+
+#[tokio::test]
+async fn streams_are_counted_timed_and_tracked_as_open_streams() {
+    let server = server();
+    stream(&server, message(None, create_cart_data()))
+        .await
+        .assert_status_ok();
+    let metrics = server.get("/metrics").await.text();
+    assert!(
+        metrics.contains(
+            r#"orchestrator_operation_calls_total{operation="a2a_send_streaming_message",status="success"}"#
+        ),
+        "{metrics}"
+    );
+    assert!(metrics.contains(
+        r#"orchestrator_operation_latency_seconds_count{operation="a2a_send_streaming_message",status="success"}"#
+    ));
+    assert!(metrics.contains(r#"orchestrator_open_streams{stream="a2a_message_stream"}"#));
+}
+
+#[tokio::test]
+async fn push_notification_configs_are_not_supported() {
+    let server = server();
+    for response in [
+        server
+            .post("/api/v1/a2a/tasks/task-1/pushNotificationConfigs")
+            .add_header("a2a-version", "1.0")
+            .json(&serde_json::json!({ "url": "https://client.example/hook" }))
+            .await,
+        server
+            .get("/api/v1/a2a/tasks/task-1/pushNotificationConfigs")
+            .add_header("a2a-version", "1.0")
+            .await,
+        server
+            .get("/api/v1/a2a/tasks/task-1/pushNotificationConfigs/cfg-1")
+            .add_header("a2a-version", "1.0")
+            .await,
+        server
+            .delete("/api/v1/a2a/tasks/task-1/pushNotificationConfigs/cfg-1")
+            .add_header("a2a-version", "1.0")
+            .await,
+    ] {
+        assert_eq!(response.status_code().as_u16(), 400);
+        let body: serde_json::Value = serde_json::from_slice(response.as_bytes()).unwrap();
+        assert_eq!(reason(&body), "PUSH_NOTIFICATION_NOT_SUPPORTED");
+        assert_eq!(body["error"]["status"], "FAILED_PRECONDITION");
+    }
+}
+
+#[tokio::test]
+async fn the_extended_agent_card_is_not_offered() {
+    let response = server()
+        .get("/api/v1/a2a/extendedAgentCard")
+        .add_header("a2a-version", "1.0")
+        .await;
+    assert_eq!(response.status_code().as_u16(), 400);
+    let body: serde_json::Value = serde_json::from_slice(response.as_bytes()).unwrap();
+    assert_eq!(reason(&body), "UNSUPPORTED_OPERATION");
+}
+
+#[tokio::test]
+async fn list_tasks_is_always_empty() {
+    let response = server()
+        .get("/api/v1/a2a/tasks")
+        .add_header("a2a-version", "1.0")
+        .await;
+    response.assert_status_ok();
+    let body: serde_json::Value = serde_json::from_slice(response.as_bytes()).unwrap();
+    assert_eq!(body["tasks"], serde_json::json!([]));
 }

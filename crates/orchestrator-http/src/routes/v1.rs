@@ -112,9 +112,23 @@ pub fn routes() -> Router<AppState> {
         // A2A 1.0 HTTP+JSON binding: `/message:send` (the colon is part of the
         // path, so it is matched as an operation name) and task operations.
         .route("/a2a/{operation}", post(super::a2a::post_operation))
+        .route("/a2a/tasks", get(super::a2a::list_tasks))
         .route(
             "/a2a/tasks/{task}",
             get(super::a2a::get_task).post(super::a2a::post_task),
+        )
+        .route(
+            "/a2a/tasks/{task}/pushNotificationConfigs",
+            get(super::a2a::push_notification_configs).post(super::a2a::push_notification_configs),
+        )
+        .route(
+            "/a2a/tasks/{task}/pushNotificationConfigs/{config}",
+            get(super::a2a::push_notification_configs)
+                .delete(super::a2a::push_notification_configs),
+        )
+        .route(
+            "/a2a/extendedAgentCard",
+            get(super::a2a::extended_agent_card),
         )
         .route("/orders", get(list_orders))
         .route("/orders/{id}", get(get_order))
