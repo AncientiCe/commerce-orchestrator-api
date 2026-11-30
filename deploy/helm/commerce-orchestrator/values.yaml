@@ -40,6 +40,8 @@ config:
   # (which send no merchant or currency):
   #   UCP_DEFAULT_MERCHANT_ID: "shop-main"
   #   UCP_CATALOG_CURRENCY: "USD"
+  # and for MCP clients that run in a browser (server-side agents need nothing):
+  #   MCP_ALLOWED_ORIGINS: "https://agent.example.com"
   extraEnv: {}
 
 # Downstream provider base URLs (no trailing slash). The six required ones

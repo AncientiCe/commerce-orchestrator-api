@@ -61,6 +61,11 @@
           "format": "string"
         },
         {
+          "name": "MCP_ALLOWED_ORIGINS",
+          "description": "Browser origins allowed to call the MCP endpoint (comma-separated, or *); unset refuses any request with an Origin header",
+          "format": "string"
+        },
+        {
           "name": "AUTH_BEARER_TOKEN",
           "description": "Token clients must send as Authorization: Bearer <token>",
           "isSecret": true
