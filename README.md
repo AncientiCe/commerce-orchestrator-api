@@ -80,6 +80,13 @@ cargo run -p happy_path
 cargo run -p orchestrator-http --bin orchestrator-server
 ```
 
+Or skip the build and run the published image (`linux/amd64` and `linux/arm64`):
+
+```bash
+docker run --rm -p 8080:8080 -e ENV=development -e PERSISTENCE_PATH=/tmp/data \
+  ghcr.io/ancientice/commerce-orchestrator-api:0.12.0
+```
+
 **3. Call it the way an agent would:**
 
 ```bash
@@ -105,7 +112,7 @@ The local mock catalog starts empty, so for a cart with items, connect a catalog
 1. Expose HTTP endpoints that match the [downstream API contracts](docs/plug-and-deploy.md#1-downstream-api-contracts) for catalog, pricing, tax, geo, payment and receipt.
 2. Set `CATALOG_BASE_URL`, `PRICING_BASE_URL`, `TAX_BASE_URL`, `GEO_BASE_URL`, `PAYMENT_BASE_URL` and `RECEIPT_BASE_URL`. Each provider can use bearer, API key, OAuth2 client credentials or mTLS.
 3. For production, set `ENV=production`, `PUBLIC_BASE_URL`, `DATABASE_URL`, `AUTH_BEARER_TOKEN` (or JWT auth) and a signing key (`UCP_SIGNING_KEY_ID`, `UCP_SIGNING_KEY`). The server refuses to start in production without them.
-4. Deploy with the [Docker image](Dockerfile) or the [Kubernetes manifests](deploy/README.md), run the migration Job, and import the [Grafana dashboard](deploy/grafana/orchestrator-dashboard.json).
+4. Deploy with the [published image](deploy/README.md#image) or the [Kubernetes manifests](deploy/README.md), run the migration Job, and import the [Grafana dashboard](deploy/grafana/orchestrator-dashboard.json).
 
 Optional capabilities such as delegated payment, identity linking, embedded checkout and MPP challenges are advertised in discovery only when you configure them. Until then their endpoints return `501 NOT_CONFIGURED`.
 

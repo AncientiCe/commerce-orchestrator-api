@@ -49,8 +49,54 @@ fn env_from_names(container: &Value) -> Vec<String> {
         .collect()
 }
 
+/// Where the release workflow publishes the server image.
+const PUBLISHED_IMAGE: &str = "ghcr.io/ancientice/commerce-orchestrator-api";
+
 fn release_image() -> String {
-    format!("orchestrator-api:{}", env!("CARGO_PKG_VERSION"))
+    format!("{}:{}", PUBLISHED_IMAGE, env!("CARGO_PKG_VERSION"))
+}
+
+fn repo_file(relative: &str) -> String {
+    let path = deploy_dir().join("..").join(relative);
+    std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("read {}: {}", path.display(), e))
+}
+
+/// Every tag the text pins on the published image, in order of appearance.
+fn pinned_image_tags(text: &str) -> Vec<String> {
+    let prefix = format!("{}:", PUBLISHED_IMAGE);
+    text.match_indices(&prefix)
+        .map(|(at, _)| {
+            text[at + prefix.len()..]
+                .chars()
+                .take_while(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
+                .collect()
+        })
+        .collect()
+}
+
+/// The install docs tell people which image to run. A stale tag there sends
+/// them to an old release, so every pinned tag must be the workspace version.
+#[test]
+fn install_docs_pin_the_published_release_image() {
+    let version = env!("CARGO_PKG_VERSION");
+    for doc in ["README.md", "deploy/README.md", "docs/plug-and-deploy.md"] {
+        let text = repo_file(doc);
+        assert!(
+            !text.contains("your-registry/"),
+            "{doc} still points at a placeholder registry; the image is published to {PUBLISHED_IMAGE}"
+        );
+        let tags = pinned_image_tags(&text);
+        assert!(
+            !tags.is_empty(),
+            "{doc} must show how to run {PUBLISHED_IMAGE}"
+        );
+        for tag in tags {
+            assert_eq!(
+                tag, version,
+                "{doc} pins {PUBLISHED_IMAGE}:{tag}; it must track the workspace version"
+            );
+        }
+    }
 }
 
 #[test]
