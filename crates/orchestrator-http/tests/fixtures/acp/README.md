@@ -4,6 +4,7 @@ Unmodified copies of the Agentic Commerce Protocol `2026-04-17` files the ACP MC
 
 - `2026-04-17/openrpc/openrpc.agentic_checkout.json`: the official MCP binding description. The orchestrator compiles it in (`src/routes/acp_mcp.rs`) and derives its ACP MCP tool definitions from it.
 - `2026-04-17/json-schema/schema.agentic_checkout.json`: the JSON Schema bundle the OpenRPC file references. The orchestrator compiles it in to bundle tool schemas and to validate tool payloads.
+- `2026-04-17/json-schema/schema.cart.json`: the cart capability schemas (`Cart`, `CartCreateRequest`, `CartUpdateRequest`), which reference the checkout bundle. The orchestrator compiles it in to validate and shape ACP cart bodies.
 - `2026-04-17/examples.mcp.agentic_checkout.json`: the official MCP request and response examples.
 
 Do not edit them.
