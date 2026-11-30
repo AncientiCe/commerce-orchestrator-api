@@ -42,7 +42,9 @@ use crate::dto::{UcpCartRequestDto, UcpCartResponseDto, UcpEnvelopeDto};
 use crate::error::ApiError;
 use crate::mcp_transport;
 use crate::state::AppState;
-use crate::ucp_negotiation::{tool_capability, NegotiationError};
+use crate::ucp_negotiation::{
+    tool_capability, withhold_payment_actions, NegotiationError, NegotiationMode,
+};
 
 /// The official OpenRPC description of the binding, vendored unmodified with
 /// the other UCP `2026-08-25` artifacts. Tool definitions are derived from it.
@@ -485,6 +487,10 @@ async fn run_tool(
     // discovery failure rather than a malformed one.
     let meta = &arguments["meta"];
     check_profile(meta)?;
+    let negotiating = state
+        .ucp_negotiation
+        .as_ref()
+        .is_some_and(|negotiator| negotiator.mode() != NegotiationMode::Off);
     let negotiated = match &state.ucp_negotiation {
         Some(negotiator) => {
             let negotiated = negotiator
@@ -503,8 +509,11 @@ async fn run_tool(
         None => None,
     };
     let mut payload = run_operation(state, auth, tool, arguments, meta).await?;
-    if let Some(negotiated) = negotiated {
-        negotiated.restrict(&mut payload);
+    match negotiated {
+        Some(negotiated) => negotiated.restrict(&mut payload),
+        // A lenient fallback negotiated nothing, so not the payment extension.
+        None if negotiating => withhold_payment_actions(&mut payload),
+        None => {}
     }
     Ok(payload)
 }

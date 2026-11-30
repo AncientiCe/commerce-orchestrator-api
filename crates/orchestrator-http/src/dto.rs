@@ -863,6 +863,8 @@ pub struct UcpOrderRefDto {
     pub permalink_url: String,
 }
 
+/// The UCP extension that declares the 3DS2 action types.
+pub const UCP_PAYMENT_AUTHENTICATION_EXTENSION: &str = "dev.ucp.common.payment.authentication";
 /// UCP action type for 3DS2 device data collection.
 pub const UCP_DEVICE_DATA_COLLECTION_ACTION: &str = "dev.ucp.common.payment.device_data_collection";
 /// UCP action type for a 3DS2 challenge.
@@ -928,7 +930,16 @@ impl UcpCartResponseDto {
                         selected: true,
                     }],
                 });
-                self.actions = (!actions.is_empty()).then_some(actions);
+                if !actions.is_empty() {
+                    // The response uses the extension, so its envelope names it.
+                    self.ucp.capabilities.insert(
+                        UCP_PAYMENT_AUTHENTICATION_EXTENSION.to_string(),
+                        vec![UcpCapabilityDto {
+                            version: UCP_LATEST_VERSION.to_string(),
+                        }],
+                    );
+                    self.actions = Some(actions);
+                }
             }
             (TransactionStatus::Completed, _) if outcome.order_id.is_some() => {
                 self.status = "completed".to_string();

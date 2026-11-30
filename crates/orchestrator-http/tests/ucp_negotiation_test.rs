@@ -31,6 +31,11 @@ const CART_ONLY: &str = "https://platform.example/profiles/cart-only.json";
 const FUTURE: &str = "https://platform.example/profiles/future.json";
 const MALFORMED: &str = "https://platform.example/profiles/malformed.json";
 const UNREACHABLE: &str = "https://platform.example/profiles/down.json";
+/// Declares checkout, cart and the Payment Authentication extension.
+const WITH_PAYMENT_AUTHENTICATION: &str =
+    "https://platform.example/profiles/payment-authentication.json";
+const PAYMENT_AUTHENTICATION: &str = "dev.ucp.common.payment.authentication";
+const CHALLENGE: &str = "dev.ucp.common.payment.three_ds_challenge";
 
 fn capability(name: &str, extends: Option<&[&str]>) -> (String, Value) {
     let mut entry = json!({
@@ -83,6 +88,14 @@ impl ProfileFetcher for Profiles {
         self.fetches.fetch_add(1, Ordering::SeqCst);
         let document = match url.as_str() {
             CHECKOUT_ONLY => checkout_only(),
+            WITH_PAYMENT_AUTHENTICATION => platform_profile(
+                V,
+                &[
+                    capability("dev.ucp.shopping.checkout", None),
+                    capability("dev.ucp.shopping.cart", None),
+                    capability(PAYMENT_AUTHENTICATION, Some(&["dev.ucp.shopping.checkout"])),
+                ],
+            ),
             CART_ONLY => platform_profile(V, &[capability("dev.ucp.shopping.cart", None)]),
             FUTURE => platform_profile("2099-01-01", &[]),
             MALFORMED => json!({ "ucp": { "version": V } }),
@@ -506,4 +519,89 @@ async fn unauthenticated_requests_never_trigger_a_profile_fetch() {
     .await
     .assert_status(StatusCode::UNAUTHORIZED);
     assert_eq!(profiles.fetches.load(Ordering::SeqCst), 0);
+}
+
+/// A checkout over MCP for `profile`, completed with a 3DS2 token that never
+/// finishes; returns the complete result and the checkout id.
+async fn mcp_three_ds_checkout(server: &TestServer, profile: &str) -> (Value, String) {
+    let created: Value = mcp_call(
+        server,
+        "create_checkout",
+        Some(profile),
+        json!({ "checkout": cart_body() }),
+    )
+    .await
+    .json();
+    let id = created["result"]["structuredContent"]["id"]
+        .as_str()
+        .expect("checkout id")
+        .to_string();
+    let mut arguments = json!({
+        "id": id,
+        "checkout": { "payment": { "instruments": [{
+            "id": "pi_1", "handler_id": "card", "type": "card",
+            "credential": { "type": "token", "token": "tok_3ds_pending" }
+        }] } }
+    });
+    arguments["meta"] = json!({
+        "ucp-agent": { "profile": profile },
+        "idempotency-key": uuid::Uuid::new_v4().to_string(),
+    });
+    let completed: Value = f_post(server, "complete_checkout", arguments).await;
+    (completed["result"]["structuredContent"].clone(), id)
+}
+
+async fn f_post(server: &TestServer, tool: &str, arguments: Value) -> Value {
+    server
+        .post("/api/v1/ucp/mcp")
+        .json(&json!({
+            "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": { "name": tool, "arguments": arguments },
+        }))
+        .await
+        .json()
+}
+
+#[tokio::test]
+async fn payment_actions_are_sent_when_the_extension_is_negotiated() {
+    let f = fixture(NegotiationMode::Strict);
+    let (completed, _) = mcp_three_ds_checkout(&f.server, WITH_PAYMENT_AUTHENTICATION).await;
+    assert_eq!(completed["status"], "complete_in_progress");
+    assert!(completed["actions"][CHALLENGE].is_array(), "{completed:#}");
+    assert!(capability_names(&completed).contains(&PAYMENT_AUTHENTICATION.to_string()));
+}
+
+#[tokio::test]
+async fn payment_actions_are_withheld_when_the_extension_is_not_negotiated() {
+    for mode in [NegotiationMode::Strict, NegotiationMode::Lenient] {
+        let f = fixture(mode);
+        let (completed, id) = mcp_three_ds_checkout(&f.server, CHECKOUT_ONLY).await;
+        assert!(
+            completed.get("actions").is_none(),
+            "{mode:?}: {completed:#}"
+        );
+        assert_ne!(completed["status"], "complete_in_progress");
+        assert_eq!(completed["messages"][0]["code"], "payment_failed");
+        assert_valid("shopping/checkout.json", &completed);
+
+        let fetched: Value = f
+            .server
+            .get(&format!("/api/v1/ucp/checkout-sessions/{id}"))
+            .add_header(UCP_AGENT, agent(CHECKOUT_ONLY))
+            .await
+            .json();
+        assert!(
+            fetched.get("actions").is_none(),
+            "{mode:?} REST: {fetched:#}"
+        );
+        assert_eq!(fetched["messages"][0]["code"], "payment_failed");
+    }
+}
+
+#[tokio::test]
+async fn a_lenient_fallback_does_not_send_payment_actions_either() {
+    let f = fixture(NegotiationMode::Lenient);
+    let (completed, _) = mcp_three_ds_checkout(&f.server, UNREACHABLE).await;
+    assert!(completed.get("actions").is_none(), "{completed:#}");
+    assert_eq!(completed["messages"][0]["code"], "payment_failed");
 }
