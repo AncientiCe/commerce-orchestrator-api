@@ -49,8 +49,54 @@ fn env_from_names(container: &Value) -> Vec<String> {
         .collect()
 }
 
+/// Where the release workflow publishes the server image.
+const PUBLISHED_IMAGE: &str = "ghcr.io/ancientice/commerce-orchestrator-api";
+
 fn release_image() -> String {
-    format!("orchestrator-api:{}", env!("CARGO_PKG_VERSION"))
+    format!("{}:{}", PUBLISHED_IMAGE, env!("CARGO_PKG_VERSION"))
+}
+
+fn repo_file(relative: &str) -> String {
+    let path = deploy_dir().join("..").join(relative);
+    std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("read {}: {}", path.display(), e))
+}
+
+/// Every tag the text pins on the published image, in order of appearance.
+fn pinned_image_tags(text: &str) -> Vec<String> {
+    let prefix = format!("{}:", PUBLISHED_IMAGE);
+    text.match_indices(&prefix)
+        .map(|(at, _)| {
+            text[at + prefix.len()..]
+                .chars()
+                .take_while(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
+                .collect()
+        })
+        .collect()
+}
+
+/// The install docs tell people which image to run. A stale tag there sends
+/// them to an old release, so every pinned tag must be the workspace version.
+#[test]
+fn install_docs_pin_the_published_release_image() {
+    let version = env!("CARGO_PKG_VERSION");
+    for doc in ["README.md", "deploy/README.md", "docs/plug-and-deploy.md"] {
+        let text = repo_file(doc);
+        assert!(
+            !text.contains("your-registry/"),
+            "{doc} still points at a placeholder registry; the image is published to {PUBLISHED_IMAGE}"
+        );
+        let tags = pinned_image_tags(&text);
+        assert!(
+            !tags.is_empty(),
+            "{doc} must show how to run {PUBLISHED_IMAGE}"
+        );
+        for tag in tags {
+            assert_eq!(
+                tag, version,
+                "{doc} pins {PUBLISHED_IMAGE}:{tag}; it must track the workspace version"
+            );
+        }
+    }
 }
 
 #[test]
@@ -343,5 +389,118 @@ fn the_docker_builder_meets_the_workspace_rust_version() {
     assert!(
         version_tuple(image) >= version_tuple(&declared),
         "Dockerfile builds with rust:{image} but the workspace needs Rust {declared}"
+    );
+}
+
+fn helm_file(name: &str) -> Value {
+    let path = deploy_dir()
+        .join("helm")
+        .join("commerce-orchestrator")
+        .join(name);
+    let raw =
+        std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("read {}: {}", path.display(), e));
+    serde_norway::from_str(&raw).unwrap_or_else(|e| panic!("parse {}: {}", path.display(), e))
+}
+
+/// The chart installs the release it ships with: its appVersion is the default
+/// image tag, so it moves with the workspace version like every other pin.
+#[test]
+fn helm_chart_installs_the_current_release_image() {
+    let chart = helm_file("Chart.yaml");
+    assert_eq!(
+        chart["appVersion"].as_str(),
+        Some(env!("CARGO_PKG_VERSION")),
+        "Chart.yaml appVersion must track the workspace version"
+    );
+    assert_eq!(chart["apiVersion"].as_str(), Some("v2"));
+
+    let values = helm_file("values.yaml");
+    assert_eq!(
+        values["image"]["repository"].as_str(),
+        Some(PUBLISHED_IMAGE),
+        "the chart pulls the published image by default"
+    );
+    assert_eq!(
+        values["image"]["tag"].as_str(),
+        Some(""),
+        "an empty tag falls back to appVersion, so there is one pin to bump"
+    );
+}
+
+/// The chart defaults keep the same availability guarantees as the manifests.
+#[test]
+fn helm_chart_defaults_match_the_manifest_topology() {
+    let values = helm_file("values.yaml");
+    let deployment = manifest("deployment.yaml");
+    let hpa = manifest("hpa.yaml");
+    let pdb = manifest("pdb.yaml");
+
+    assert_eq!(values["replicaCount"], deployment["spec"]["replicas"]);
+    assert_eq!(
+        values["autoscaling"]["minReplicas"],
+        hpa["spec"]["minReplicas"]
+    );
+    assert_eq!(
+        values["autoscaling"]["maxReplicas"],
+        hpa["spec"]["maxReplicas"]
+    );
+    assert_eq!(
+        values["podDisruptionBudget"]["minAvailable"],
+        pdb["spec"]["minAvailable"]
+    );
+
+    let config = manifest("configmap.yaml");
+    for provider in ["catalog", "pricing", "tax", "geo", "payment", "receipt"] {
+        let key = format!("{}_BASE_URL", provider.to_uppercase());
+        assert_eq!(
+            values["providers"][provider].as_str(),
+            config["data"][key.as_str()].as_str(),
+            "values.providers.{provider} must default to the manifest's {key}"
+        );
+    }
+
+    let migration = values["migration"]["enabled"].as_bool();
+    assert_eq!(migration, Some(true), "run migrations as a hook by default");
+}
+
+/// server.json is the MCP registry listing. The registry verifies the OCI image
+/// by its `io.modelcontextprotocol.server.name` label, which the image workflow
+/// sets, so the name, the label and the pinned image must all agree.
+#[test]
+fn mcp_registry_listing_matches_the_published_image() {
+    let listing: serde_json::Value =
+        serde_json::from_str(&repo_file("server.json")).expect("server.json parses");
+
+    assert_eq!(listing["version"].as_str(), Some(env!("CARGO_PKG_VERSION")));
+    let name = listing["name"].as_str().expect("name");
+    assert!(
+        listing["description"].as_str().expect("description").len() <= 100,
+        "the registry rejects descriptions over 100 characters"
+    );
+
+    let package = listing["packages"]
+        .as_array()
+        .expect("packages")
+        .iter()
+        .find(|p| p["registryType"].as_str() == Some("oci"))
+        .expect("an OCI package");
+    assert_eq!(
+        package["identifier"].as_str(),
+        Some(release_image().as_str())
+    );
+    assert_eq!(
+        package["transport"]["type"].as_str(),
+        Some("streamable-http")
+    );
+    let url = package["transport"]["url"].as_str().expect("transport url");
+    assert!(
+        url.ends_with("/api/v1/mcp/message"),
+        "the transport must point at the MCP endpoint, got {url}"
+    );
+
+    let workflow = repo_file(".github/workflows/image.yml");
+    assert!(
+        workflow.contains(&format!("io.modelcontextprotocol.server.name={name}")),
+        "image.yml must label the image with the server.json name {name}"
     );
 }

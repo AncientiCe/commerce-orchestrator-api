@@ -9,7 +9,7 @@ Before cutting a release (e.g. GitHub tag and release notes), complete the follo
   - **Audit** (`.github/workflows/audit.yml`): `cargo audit` (dependency vulnerabilities).
 - [ ] For first version / branch protection: require both **CI** and **Audit** as status checks so no push or merge succeeds until both pass.
 - [ ] `CHANGELOG.md` is updated for the release version and date.
-- [ ] Version in root `Cargo.toml` (workspace.package) and any crate-specific overrides is set to the release version.
+- [ ] Version in root `Cargo.toml` (workspace.package) and any crate-specific overrides is set to the release version, and every pinned reference follows it: the README badge, the image tag in `deploy/kubernetes/`, `README.md`, `deploy/README.md` and `docs/plug-and-deploy.md`, the Helm chart's `appVersion`, and `version` plus the image tag in `server.json`. `deploy_manifests_test` fails on any that lag.
 - [ ] Runbooks are up to date: `docs/runbooks/retries-and-outbox.md`, `dead-letter-handling.md`, `reconciliation.md`.
 - [ ] Production docs and config examples include `PUBLIC_BASE_URL` so discovery never advertises localhost in a release deployment.
 - [ ] Kubernetes manifests and deployment docs agree on the supported replica/storage topology for file-backed persistence.
@@ -38,7 +38,9 @@ Before cutting a release (e.g. GitHub tag and release notes), complete the follo
 - [ ] Push the release commit and wait until **CI** and **Audit** pass on that exact commit. Only then tag it.
 - [ ] Create and push an annotated tag (e.g. `v0.12.0`): `git tag -a v0.12.0 -m "v0.12.0"` then `git push origin v0.12.0`.
 - [ ] Nothing else to do for the GitHub release: pushing the tag runs the **Release** workflow (`.github/workflows/release.yml`), which publishes the release with that version's `CHANGELOG.md` section copied verbatim as its notes. It fails, and publishes nothing, if `CHANGELOG.md` has no `## [x.y.z]` section for the tag. The notes come from `CHANGELOG.md` as it is at the tagged commit, so get the section right before tagging, and use absolute links, because relative ones break on the release page.
-- [ ] Source-only release: nothing is published to crates.io; consumers pin the tag (see [consumer integration](consumer-integration.md)).
+- [ ] The same tag push runs the **Container image** workflow (`.github/workflows/image.yml`): it builds `linux/amd64` and `linux/arm64` on native runners and publishes `ghcr.io/ancientice/commerce-orchestrator-api:<version>` and `:latest` with an SBOM and build provenance. It fails, and publishes nothing, if the tag does not match the `Cargo.toml` version. Check the run is green and `docker pull ghcr.io/ancientice/commerce-orchestrator-api:<version>` works. To publish an image for an older tag, run the workflow by hand with that tag.
+- [ ] First image only: the GHCR package starts private. Make it public in the package settings and link it to this repository so anyone can pull it.
+- [ ] No crates are published to crates.io; Rust consumers pin the tag (see [consumer integration](consumer-integration.md)).
 
 ## Post-release
 
@@ -47,4 +49,4 @@ Before cutting a release (e.g. GitHub tag and release notes), complete the follo
 ## Optional (supply chain)
 
 - [ ] Generate SBOM (e.g. `cargo cyclonedx` or `cargo sbom`) and attach to release.
-- [ ] Run container image vulnerability scan before promoting to production (e.g. `docker build` then scan with Trivy or your registry’s scanner).
+- [ ] Run a container image vulnerability scan before promoting to production (e.g. scan `ghcr.io/ancientice/commerce-orchestrator-api:<version>` with Trivy or your registry’s scanner).

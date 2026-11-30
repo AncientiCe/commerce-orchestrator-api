@@ -2,6 +2,60 @@
 
 For the full path from plugging your APIs to deployment and validation, see [Plug and deploy](../docs/plug-and-deploy.md).
 
+## Image
+
+Each release tag publishes the server image to GitHub Container Registry:
+
+```bash
+docker pull ghcr.io/ancientice/commerce-orchestrator-api:0.12.0
+```
+
+- Tags: the release version (`0.12.0`) and `latest`. Pin the version in production.
+- Platforms: `linux/amd64` and `linux/arm64`.
+- Attestations: an SPDX SBOM and SLSA build provenance are attached to the image. Inspect them with `docker buildx imagetools inspect ghcr.io/ancientice/commerce-orchestrator-api:0.12.0 --format '{{ json .SBOM }}'`, or verify the provenance with `gh attestation verify oci://ghcr.io/ancientice/commerce-orchestrator-api:0.12.0 --repo AncientiCe/commerce-orchestrator-api`.
+- The image runs as `nobody`, listens on `0.0.0.0:8080` and exposes `/metrics` on the same port.
+
+Try it locally in development mode, with mock providers and no database:
+
+```bash
+docker run --rm -p 8080:8080 -e ENV=development -e PERSISTENCE_PATH=/tmp/data \
+  ghcr.io/ancientice/commerce-orchestrator-api:0.12.0
+```
+
+## Helm
+
+The chart in [`helm/commerce-orchestrator`](helm/commerce-orchestrator) installs the same resources as the plain manifests below: Deployment, Service, ServiceAccount, ConfigMap, Secret (or your own), HPA, PodDisruptionBudget, NetworkPolicy, an optional ServiceMonitor, and the migration Job as a `pre-upgrade` hook. Its `appVersion` is the release it ships with, and the image defaults to `ghcr.io/ancientice/commerce-orchestrator-api` tagged with that version.
+
+```bash
+helm install orchestrator deploy/helm/commerce-orchestrator \
+  --namespace commerce --create-namespace \
+  --set config.publicBaseUrl=https://orchestrator.example.com \
+  --set providers.catalog=http://catalog-service:8080 \
+  --set providers.pricing=http://pricing-service:8080 \
+  --set providers.tax=http://tax-service:8080 \
+  --set providers.geo=http://geo-service:8080 \
+  --set providers.payment=http://payment-service:8080 \
+  --set providers.receipt=http://receipt-service:8080 \
+  --set existingSecret=orchestrator-api-secret
+```
+
+Keep the values in a file for anything beyond a trial (`helm install ... -f values-prod.yaml`). The main groups:
+
+| Values | What they set |
+|---|---|
+| `image.repository`, `image.tag` | Image to run. An empty tag means the chart's `appVersion`. |
+| `config.publicBaseUrl`, `config.env`, `config.rustLog`, `config.outbox.*` | `PUBLIC_BASE_URL`, `ENV`, `RUST_LOG`, outbox tuning. |
+| `providers.catalog` ... `providers.receipt` | The six required `*_BASE_URL`s. `providers.fulfillment`, `paymentDelegation` and `identityLink` are optional; leave them empty to keep those capabilities unadvertised. |
+| `existingSecret` | Name of a Secret you manage, holding `DATABASE_URL`, `AUTH_BEARER_TOKEN` (or `AUTH_JWT_HS256_SECRET`), `UCP_SIGNING_KEY_ID` and `UCP_SIGNING_KEY`. Recommended for production. |
+| `database.url`, `auth.*`, `signing.*`, `mpp.challengeSecret` | The same values, when you let the chart create the Secret. In production the chart refuses to render without a database URL, auth secret and signing key. |
+| `config.extraEnv`, `extraSecretEnv` | Any other variable from [Environment](#environment), e.g. `MPP_REALM` or `UCP_AGENT_JWKS`. |
+| `replicaCount`, `autoscaling.*`, `podDisruptionBudget.*` | Two replicas, HPA 2 to 10, `minAvailable: 2`, as in the manifests. |
+| `networkPolicy.*` | On by default. Ingress only from pods labelled `orchestrator-client: "true"`; egress to DNS, 80, 443 and 5432. |
+| `serviceMonitor.enabled` | Off by default; needs the Prometheus Operator CRDs. |
+| `migration.enabled` | On by default. |
+
+**Migrations.** On `helm upgrade` the migration Job runs before the new pods roll out, and a failed migration fails the upgrade. On first install there is no hook: the servers migrate on startup under the advisory lock described in [Migrations](#migrations).
+
 ## Kubernetes (shared cluster)
 
 Manifests are split into one resource per file. Apply the whole directory (order is handled by kubectl):
@@ -28,7 +82,7 @@ There is no PersistentVolumeClaim: **all durable state lives in PostgreSQL**. No
 Override image:
 
 ```bash
-kubectl set image deployment/orchestrator-api orchestrator-server=your-registry/orchestrator-api:0.12.0
+kubectl set image deployment/orchestrator-api orchestrator-server=ghcr.io/ancientice/commerce-orchestrator-api:0.12.0
 ```
 
 ## Migrations
@@ -38,7 +92,7 @@ The server applies migrations on startup under a PostgreSQL advisory lock, so co
 ```bash
 kubectl apply -f deploy/kubernetes/job-migrate.yaml
 kubectl wait --for=condition=complete job/orchestrator-api-migrate --timeout=5m
-kubectl set image deployment/orchestrator-api orchestrator-server=your-registry/orchestrator-api:0.12.0
+kubectl set image deployment/orchestrator-api orchestrator-server=ghcr.io/ancientice/commerce-orchestrator-api:0.12.0
 ```
 
 The Job runs the same image as the server with `--migrate`, which applies pending migrations and exits. `MIGRATE_ONLY=true` does the same thing if your platform only lets you set environment variables.
