@@ -12,6 +12,7 @@ pub mod outbound;
 pub mod routes;
 pub mod signing;
 pub mod state;
+pub mod ucp_negotiation;
 
 pub use app::{app, serve, signed_router};
 pub use auth::{AuthContextExtractor, OptionalAuthContext, StaticTokenAuthnResolver};

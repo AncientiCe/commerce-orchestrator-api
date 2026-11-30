@@ -922,6 +922,10 @@ pub struct ServerSection {
     /// `context.currency` is absent. Unset, such requests get a UCP error.
     #[serde(default)]
     pub ucp_catalog_currency: Option<String>,
+    /// UCP platform profile negotiation: `off` (default), `lenient` or
+    /// `strict`. See [`crate::ucp_negotiation::NegotiationMode`].
+    #[serde(default)]
+    pub ucp_profile_negotiation: Option<String>,
     /// HMAC key that binds MPP `Payment` challenges on checkout. Set, MPP
     /// checkouts must answer a `402` challenge; unset, they are not challenged.
     #[serde(default)]
@@ -981,6 +985,13 @@ impl ServerSection {
                 })
             })
             .transpose()
+    }
+
+    /// `UCP_PROFILE_NEGOTIATION`, `off` when unset.
+    pub fn profile_negotiation(&self) -> Result<crate::ucp_negotiation::NegotiationMode, String> {
+        crate::ucp_negotiation::NegotiationMode::parse(
+            self.ucp_profile_negotiation.as_deref().unwrap_or(""),
+        )
     }
 
     pub fn payment_handlers(&self) -> Result<serde_json::Value, String> {
@@ -1065,6 +1076,7 @@ impl Default for ServerSection {
             ucp_payment_handlers: None,
             ucp_default_merchant_id: None,
             ucp_catalog_currency: None,
+            ucp_profile_negotiation: None,
             mpp_challenge_secret: None,
             mpp_realm: None,
             mpp_challenge_ttl_secs: None,
@@ -1150,6 +1162,10 @@ impl ServerConfig {
         if let Ok(v) = std::env::var("UCP_CATALOG_CURRENCY") {
             let t = v.trim().to_string();
             self.server.ucp_catalog_currency = (!t.is_empty()).then_some(t);
+        }
+        if let Ok(v) = std::env::var("UCP_PROFILE_NEGOTIATION") {
+            let t = v.trim().to_string();
+            self.server.ucp_profile_negotiation = (!t.is_empty()).then_some(t);
         }
         if let Ok(v) = std::env::var("MPP_CHALLENGE_SECRET") {
             let t = v.trim().to_string();
@@ -1596,6 +1612,27 @@ ucp_catalog_currency: USD
         .unwrap();
         assert_eq!(server.ucp_default_merchant_id.as_deref(), Some("m-default"));
         assert_eq!(server.ucp_catalog_currency.as_deref(), Some("USD"));
+    }
+
+    #[test]
+    fn profile_negotiation_is_off_unless_configured() {
+        use crate::ucp_negotiation::NegotiationMode;
+        assert_eq!(
+            ServerSection::default().profile_negotiation().unwrap(),
+            NegotiationMode::Off
+        );
+        let server: ServerSection =
+            serde_norway::from_str("ucp_profile_negotiation: strict\n").unwrap();
+        assert_eq!(
+            server.profile_negotiation().unwrap(),
+            NegotiationMode::Strict
+        );
+        let bad = ServerSection {
+            ucp_profile_negotiation: Some("enforce".to_string()),
+            ..Default::default()
+        };
+        let err = bad.profile_negotiation().unwrap_err();
+        assert!(err.contains("UCP_PROFILE_NEGOTIATION"), "got: {err}");
     }
 
     fn server_with_handlers(json: &str) -> ServerSection {

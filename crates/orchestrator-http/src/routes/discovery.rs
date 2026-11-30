@@ -14,9 +14,7 @@ use crate::state::AppState;
 /// five minutes keeps key rotation and capability changes prompt.
 const PROFILE_CACHE_CONTROL: [(header::HeaderName, &str); 1] =
     [(header::CACHE_CONTROL, "public, max-age=300")];
-use orchestrator_api::{
-    build_acp_discovery_document, build_well_known_manifest_with_version, AdvertisedCapabilities,
-};
+use orchestrator_api::{build_acp_discovery_document, build_well_known_manifest_with_version};
 
 /// GET /.well-known/ucp — returns JSON manifest with version, services, capabilities, and rest_endpoint.
 /// No auth required; used by agents and clients for capability discovery.
@@ -24,16 +22,7 @@ pub async fn well_known_ucp(
     State(state): State<AppState>,
     Query(params): Query<DiscoveryQuery>,
 ) -> impl IntoResponse {
-    let advertised = AdvertisedCapabilities {
-        signing_keys: state
-            .signing
-            .as_ref()
-            .map(|keyring| keyring.public_jwks())
-            .unwrap_or_default(),
-        identity_linking: state.facade.supports_identity_linking(),
-        embedded_checkout: state.embedded_checkout().is_some(),
-        payment_handlers: state.payment_handlers.clone(),
-    };
+    let advertised = state.advertised_capabilities();
     let manifest = build_well_known_manifest_with_version(
         &state.discovery_base_url,
         params.ucp_version.as_deref(),
