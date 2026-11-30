@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Published container image.** Each release tag now publishes `ghcr.io/ancientice/commerce-orchestrator-api` for `linux/amd64` and `linux/arm64`, tagged with the version and `latest`, with an SPDX SBOM and SLSA build provenance attached (`gh attestation verify oci://ghcr.io/ancientice/commerce-orchestrator-api:<version> --repo AncientiCe/commerce-orchestrator-api`). The workflow refuses a tag that does not match the `Cargo.toml` version. Try it with `docker run --rm -p 8080:8080 -e ENV=development -e PERSISTENCE_PATH=/tmp/data ghcr.io/ancientice/commerce-orchestrator-api:<version>`.
+- **Helm chart** at `deploy/helm/commerce-orchestrator`, equivalent to the Kubernetes manifests: Deployment, Service, ConfigMap, a Secret or an `existingSecret`, HPA, PodDisruptionBudget, NetworkPolicy, an optional ServiceMonitor, and the migration Job as a `pre-upgrade` hook. In production it refuses to render without a database URL, an auth secret and a signing key. See [deployment](https://github.com/AncientiCe/commerce-orchestrator-api/blob/main/deploy/README.md#helm).
+- **MCP Registry metadata.** `server.json` describes the MCP endpoint for the [MCP Registry](https://registry.modelcontextprotocol.io) as `io.github.AncientiCe/commerce-orchestrator`: the OCI image, and a per-merchant remote at `https://{orchestrator_host}/api/v1/mcp/message`.
+
 ### Fixed
 
 - **The server starts without a config file**: with no `config.yaml` and no `BIND_ADDR`, `orchestrator-server` failed at startup with `AddrParseError` instead of listening on the documented `0.0.0.0:8080`. Docker and the Kubernetes manifests set `BIND_ADDR`, so only local runs were affected.
@@ -20,6 +26,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Install docs and manifests use the published image.** The Kubernetes Deployment and migration Job, `README.md`, `deploy/README.md` and the plug-and-deploy guide reference `ghcr.io/ancientice/commerce-orchestrator-api` instead of a placeholder registry. A test keeps every pinned tag, the chart's `appVersion` and `server.json` on the workspace version.
+- **CI** builds and smoke-tests the image on both `amd64` and `arm64`, lints and renders the Helm chart, and runs `actionlint` over the workflows.
 - **README rewritten** for first-time readers: what the orchestrator is for, an architecture diagram, a protocol support table with versions, and a quick start that runs end to end. The full endpoint list stays in the consumption guide; the repository layout moved to `CONTRIBUTING.md`.
 
 ## [0.12.0] - 2026-11-26
