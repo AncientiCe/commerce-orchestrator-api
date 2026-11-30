@@ -34,8 +34,8 @@ use orchestrator_api::{
     AcpDelegatePaymentRequest, AuthContext, FacadeError, PaymentHandlerDescriptor,
 };
 use orchestrator_core::contract::{
-    AddItemPayload, CancelCartPayload, CartCommand, CartId, CartProjection, CheckoutRequest,
-    CreateCartPayload, GetCartPayload, PaymentMethodType, RemoveItemPayload,
+    AddItemPayload, CancelCartPayload, CartCommand, CartId, CartProjection, CartStatus,
+    CheckoutRequest, CreateCartPayload, GetCartPayload, PaymentMethodType, RemoveItemPayload,
     SetFulfillmentSelectionPayload, StartCheckoutPayload, TransactionResult, UpdateItemQtyPayload,
 };
 use provider_contracts::PaymentDelegationRequest;
@@ -831,9 +831,15 @@ async fn acp_get_session(
         .dispatch_cart_command_for_tenant(&auth.tenant_id, get_cart_command(cart_id), None)
         .await?;
     orchestrator_observability::incr("acp_checkout_session_get_total");
-    Ok(Json(
-        serde_json::to_value(projection_to_acp_session(&projection)).unwrap(),
-    ))
+    let mut session = projection_to_acp_session(&projection);
+    if let Some(outcome) = state
+        .facade
+        .checkout_outcome(&auth.tenant_id, &cart_id)
+        .await?
+    {
+        session = session.with_checkout_outcome(&outcome);
+    }
+    Ok(Json(serde_json::to_value(session).unwrap()))
 }
 
 async fn acp_update_session(
@@ -914,18 +920,34 @@ async fn acp_complete_session(
     acp_version_from_headers(&headers)?;
     require_acp_idempotency_key(&headers)?;
     let cart_id = parse_acp_session_id(&id).map_err(ApiError::BadRequest)?;
-    let projection = state
+    if let Some(result) = req.authentication_result.clone() {
+        // Delegate authentication finished: resume the paused checkout with it.
+        let result = result.into_result().map_err(ApiError::BadRequest)?;
+        let outcome = state
+            .facade
+            .submit_authentication_result(&auth_ctx.tenant_id, &cart_id, result)
+            .await?;
+        orchestrator_observability::incr("acp_checkout_session_authentication_result_total");
+        orchestrator_observability::incr("acp_checkout_session_complete_total");
+        return Ok(Json(outcome.into()));
+    }
+    let mut projection = state
         .facade
         .dispatch_cart_command_for_tenant(&auth_ctx.tenant_id, get_cart_command(cart_id), None)
         .await?;
-    let _ = state
-        .facade
-        .dispatch_cart_command_for_tenant(
-            &auth_ctx.tenant_id,
-            start_checkout_command(cart_id, projection.version),
-            Some(cart_id),
-        )
-        .await?;
+    // A retried complete finds the cart already at checkout; moving it there
+    // again would fail before the idempotency key could replay the outcome.
+    // Moving it there bumps the version, so the checkout uses the moved cart.
+    if projection.status != CartStatus::CheckoutReady {
+        projection = state
+            .facade
+            .dispatch_cart_command_for_tenant(
+                &auth_ctx.tenant_id,
+                start_checkout_command(cart_id, projection.version),
+                Some(cart_id),
+            )
+            .await?;
+    }
     let checkout =
         complete_to_checkout_request(cart_id, projection.version, &projection.currency, &req);
     let result = state

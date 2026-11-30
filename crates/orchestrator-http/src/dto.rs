@@ -307,6 +307,22 @@ pub struct PaymentAuthenticationDto {
     pub device_data_collection_url: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub challenge_url: Option<String>,
+    /// Acquirer data for an agent's own authentication provider (ACP).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub acquirer_details: Option<AcquirerDetailsDto>,
+    /// Card network directory server: `visa`, `mastercard` or `american_express`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub directory_server: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct AcquirerDetailsDto {
+    pub acquirer_bin: String,
+    pub acquirer_country: String,
+    pub acquirer_merchant_id: String,
+    pub merchant_name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub requestor_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
@@ -371,6 +387,14 @@ impl From<TransactionResult> for TransactionResultDto {
                 authentication_id: a.authentication_id,
                 device_data_collection_url: a.device_data_collection_url,
                 challenge_url: a.challenge_url,
+                acquirer_details: a.acquirer_details.map(|d| AcquirerDetailsDto {
+                    acquirer_bin: d.acquirer_bin,
+                    acquirer_country: d.acquirer_country,
+                    acquirer_merchant_id: d.acquirer_merchant_id,
+                    merchant_name: d.merchant_name,
+                    requestor_id: d.requestor_id,
+                }),
+                directory_server: a.directory_server,
             }),
         }
     }

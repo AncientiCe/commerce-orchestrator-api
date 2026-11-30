@@ -1,9 +1,10 @@
 //! ACP (Agentic Commerce Protocol) mapping: OpenAI/Stripe checkout session DTOs ↔ domain.
 
 use orchestrator_core::contract::{
-    AddItemPayload, CancelCartPayload, CartCommand, CartId, CartProjection, CheckoutRequest,
-    CreateCartPayload, CustomerHint, GetCartPayload, PaymentIntent, PaymentMethodType,
-    StartCheckoutPayload,
+    AcquirerDetails, AddItemPayload, AuthenticationOutcome, AuthenticationResult,
+    CancelCartPayload, CartCommand, CartId, CartProjection, CheckoutRequest, CreateCartPayload,
+    CustomerHint, GetCartPayload, PaymentIntent, PaymentMethodType, StartCheckoutPayload,
+    TransactionResult, TransactionStatus,
 };
 use provider_contracts::DelegatedPayment;
 use serde::{Deserialize, Serialize};
@@ -100,6 +101,81 @@ pub struct AcpCompleteSessionRequest {
     pub payment_data: AcpPaymentData,
     #[serde(default)]
     pub buyer: Option<AcpBuyer>,
+    /// The 3DS2 result the agent obtained through delegate authentication,
+    /// sent on the complete that follows `authentication_required`.
+    #[serde(default)]
+    pub authentication_result: Option<AcpAuthenticationResult>,
+}
+
+/// ACP `AuthenticationResult` (delegate authentication, `2026-04-17`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AcpAuthenticationResult {
+    pub outcome: AuthenticationOutcome,
+    #[serde(default)]
+    pub outcome_details: Option<AcpAuthenticationOutcomeDetails>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AcpAuthenticationOutcomeDetails {
+    #[serde(default)]
+    pub three_ds_cryptogram: Option<String>,
+    #[serde(default)]
+    pub electronic_commerce_indicator: Option<String>,
+    #[serde(default)]
+    pub transaction_id: Option<String>,
+    #[serde(default)]
+    pub version: Option<String>,
+}
+
+/// ECI values ACP accepts in `outcome_details.electronic_commerce_indicator`.
+const ACP_ECI_VALUES: &[&str] = &["01", "02", "05", "06", "07"];
+
+impl AcpAuthenticationResult {
+    /// Check the result against the spec's rules and convert it: outcomes that
+    /// carry authentication data (`authenticated`, `attempt_acknowledged`,
+    /// `informational`) must send `outcome_details`, and an ECI must be one ACP
+    /// defines.
+    pub fn into_result(self) -> Result<AuthenticationResult, String> {
+        let needs_details = matches!(
+            self.outcome,
+            AuthenticationOutcome::Authenticated
+                | AuthenticationOutcome::AttemptAcknowledged
+                | AuthenticationOutcome::Informational
+        );
+        let details = match (self.outcome_details, needs_details) {
+            (Some(details), _) => Some(details),
+            (None, false) => None,
+            (None, true) => {
+                return Err(format!(
+                    "authentication_result.outcome_details is required when outcome is {}",
+                    self.outcome.as_str()
+                ))
+            }
+        };
+        if let Some(eci) = details
+            .as_ref()
+            .and_then(|d| d.electronic_commerce_indicator.as_deref())
+        {
+            if !ACP_ECI_VALUES.contains(&eci) {
+                return Err(format!(
+                    "authentication_result.outcome_details.electronic_commerce_indicator {eci:?} is not one of {ACP_ECI_VALUES:?}"
+                ));
+            }
+        }
+        let details = details.unwrap_or(AcpAuthenticationOutcomeDetails {
+            three_ds_cryptogram: None,
+            electronic_commerce_indicator: None,
+            transaction_id: None,
+            version: None,
+        });
+        Ok(AuthenticationResult {
+            outcome: self.outcome,
+            electronic_commerce_indicator: details.electronic_commerce_indicator,
+            three_ds_cryptogram: details.three_ds_cryptogram,
+            transaction_id: details.transaction_id,
+            version: details.version,
+        })
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -145,6 +221,76 @@ pub struct AcpCheckoutSessionResponse {
     pub line_items: Vec<AcpSessionLine>,
     pub totals: AcpTotals,
     pub api_version: String,
+    /// What the agent's authentication provider needs, while status is
+    /// `authentication_required`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub authentication_metadata: Option<AcpAuthenticationMetadata>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub messages: Vec<AcpMessage>,
+}
+
+/// ACP `AuthenticationMetadata`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AcpAuthenticationMetadata {
+    pub acquirer_details: AcquirerDetails,
+    pub directory_server: String,
+}
+
+/// ACP `MessageError`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AcpMessage {
+    #[serde(rename = "type")]
+    pub message_type: String,
+    pub code: String,
+    pub content_type: String,
+    pub content: String,
+}
+
+impl AcpMessage {
+    fn error(code: &str, content: impl Into<String>) -> Self {
+        Self {
+            message_type: "error".to_string(),
+            code: code.to_string(),
+            content_type: "plain".to_string(),
+            content: content.into(),
+        }
+    }
+}
+
+impl AcpCheckoutSessionResponse {
+    /// Show where the session's 3DS2 checkout stands: `authentication_required`
+    /// with `authentication_metadata` and a `requires_3ds` error while paused,
+    /// `completed` once the order is placed, and a `payment_declined` error when
+    /// it ended any other way.
+    pub fn with_checkout_outcome(mut self, outcome: &TransactionResult) -> Self {
+        match (outcome.status, outcome.authentication.as_deref()) {
+            (TransactionStatus::AuthenticationRequired, Some(authentication)) => {
+                self.status = "authentication_required".to_string();
+                self.authentication_metadata = authentication
+                    .acquirer_details
+                    .clone()
+                    .zip(authentication.directory_server.clone())
+                    .map(
+                        |(acquirer_details, directory_server)| AcpAuthenticationMetadata {
+                            acquirer_details,
+                            directory_server,
+                        },
+                    );
+                self.messages = vec![AcpMessage::error(
+                    "requires_3ds",
+                    "Authenticate the buyer with 3DS2, then complete again with authentication_result",
+                )];
+            }
+            (TransactionStatus::Completed, _) => self.status = "completed".to_string(),
+            (status, _) => {
+                self.messages = vec![AcpMessage::error(
+                    "payment_declined",
+                    format!("checkout ended {status:?}"),
+                )];
+            }
+        }
+        self
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -306,6 +452,8 @@ pub fn projection_to_acp_session(projection: &CartProjection) -> AcpCheckoutSess
             total_minor: projection.total_minor,
         },
         api_version: ACP_API_VERSION.to_string(),
+        authentication_metadata: None,
+        messages: Vec::new(),
     }
 }
 
@@ -404,6 +552,9 @@ pub struct AcpDiscoveryExtension {
 pub struct AcpDiscoveryCapabilities {
     pub services: Vec<String>,
     pub extensions: Vec<AcpDiscoveryExtension>,
+    /// Interventions the seller can run, e.g. `3ds`. Omitted when none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub intervention_types: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -441,7 +592,25 @@ pub fn build_acp_discovery_document(
         capabilities: AcpDiscoveryCapabilities {
             services,
             extensions: vec![],
+            intervention_types: vec![],
         },
+    }
+}
+
+impl AcpDiscoveryDocument {
+    /// Advertise the `3ds` intervention, for a payment provider that can run
+    /// 3DS2 step-up and so honour delegate authentication results.
+    pub fn with_three_ds(mut self, supported: bool) -> Self {
+        if supported
+            && !self
+                .capabilities
+                .intervention_types
+                .iter()
+                .any(|t| t == "3ds")
+        {
+            self.capabilities.intervention_types.push("3ds".to_string());
+        }
+        self
     }
 }
 

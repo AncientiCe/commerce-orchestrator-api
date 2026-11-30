@@ -64,7 +64,8 @@ pub async fn well_known_acp(State(state): State<AppState>) -> impl IntoResponse 
     let document = build_acp_discovery_document(
         &state.discovery_base_url,
         state.facade.supports_payment_delegation(),
-    );
+    )
+    .with_three_ds(state.facade.supports_payment_authentication());
     orchestrator_observability::incr("acp_discovery_document_total");
     (PROFILE_CACHE_CONTROL, Json(document))
 }
