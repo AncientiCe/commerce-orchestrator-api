@@ -137,6 +137,8 @@ fn orchestrator_error_to_http(e: &FacadeError) -> (StatusCode, &'static str) {
             // Both are refusals, not faults: without these they fell through to
             // the catch-all and a policy rejection looked like a server error.
             RunnerError::CartTenantMismatch => (StatusCode::FORBIDDEN, "TENANT_MISMATCH"),
+            RunnerError::CheckoutCompleted => (StatusCode::CONFLICT, "CHECKOUT_COMPLETED"),
+            RunnerError::CartCanceled => (StatusCode::CONFLICT, "CART_CANCELED"),
             RunnerError::GeoBlocked => (StatusCode::FORBIDDEN, "GEO_BLOCKED"),
             RunnerError::MissingCartId => (StatusCode::BAD_REQUEST, "MISSING_CART_ID"),
             _ => (StatusCode::INTERNAL_SERVER_ERROR, "RUNNER_ERROR"),

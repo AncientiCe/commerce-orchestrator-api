@@ -414,6 +414,12 @@ impl From<ApiError> for Failure {
         let (status, code, message) = error.parts();
         match status {
             StatusCode::NOT_FOUND => Failure::business("not_found", message, "unrecoverable"),
+            // A completed or canceled checkout is final: no valid resource to act on.
+            StatusCode::CONFLICT
+                if matches!(code.as_str(), "CHECKOUT_COMPLETED" | "CART_CANCELED") =>
+            {
+                Failure::business(&code.to_ascii_lowercase(), message, "unrecoverable")
+            }
             StatusCode::BAD_REQUEST | StatusCode::UNPROCESSABLE_ENTITY => {
                 let code = match code.as_str() {
                     "PAYMENT_ERROR" => "payment_failed".to_string(),

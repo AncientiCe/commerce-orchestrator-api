@@ -256,6 +256,7 @@ fn minimal_cart() -> CartProjection {
         adjustment_codes: Vec::new(),
         discounts: Vec::new(),
         discount_minor: 0,
+        order_id: None,
     }
 }
 
@@ -306,6 +307,7 @@ fn full_cart() -> CartProjection {
             line_id: Some("L1".to_string()),
         }],
         discount_minor: 200,
+        order_id: None,
         tax_minor: 160,
         total_minor: 2460,
         ..minimal_cart()

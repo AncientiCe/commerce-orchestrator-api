@@ -139,6 +139,7 @@ pub enum CartStatusDto {
     Draft,
     CheckoutReady,
     Cancelled,
+    Completed,
 }
 
 impl From<CartProjection> for CartProjectionDto {
@@ -160,6 +161,7 @@ impl From<CartProjection> for CartProjectionDto {
                 CartStatus::Draft => CartStatusDto::Draft,
                 CartStatus::CheckoutReady => CartStatusDto::CheckoutReady,
                 CartStatus::Cancelled => CartStatusDto::Cancelled,
+                CartStatus::Completed => CartStatusDto::Completed,
                 _ => CartStatusDto::Draft,
             },
         }
@@ -1009,6 +1011,7 @@ impl UcpCartResponseDto {
         self.ucp.payment_handlers = Some(payment_handlers.clone());
         self.status = match self.status.as_str() {
             "canceled" => "canceled",
+            "completed" => "completed",
             "checkout_ready" if !self.line_items.is_empty() => "ready_for_complete",
             _ => "incomplete",
         }
@@ -1024,6 +1027,7 @@ impl From<CartProjection> for UcpCartResponseDto {
             CartStatus::Draft => "draft",
             CartStatus::CheckoutReady => "checkout_ready",
             CartStatus::Cancelled => "canceled",
+            CartStatus::Completed => "completed",
             _ => "draft",
         }
         .to_string();

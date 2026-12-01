@@ -193,6 +193,9 @@ pub struct CartProjection {
     /// Total discount deducted from `total_minor`, in minor units.
     #[serde(default)]
     pub discount_minor: i64,
+    /// The order a completed checkout of this cart placed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub order_id: Option<String>,
 }
 
 impl CartProjection {
@@ -251,6 +254,8 @@ pub enum CartStatus {
     Draft,
     CheckoutReady,
     Cancelled,
+    /// Paid: the checkout placed an order. Final, like `Cancelled`.
+    Completed,
 }
 
 /// Transaction terminal output after checkout execution.

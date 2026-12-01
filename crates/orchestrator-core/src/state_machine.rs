@@ -13,6 +13,8 @@ pub enum CartState {
     GeoChecked,
     CheckoutReady,
     Cancelled,
+    /// A checkout of the cart placed an order. Final.
+    Completed,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -24,6 +26,8 @@ pub enum CartEvent {
     GeoValidated,
     MarkCheckoutReady,
     Cancel,
+    /// The checkout was paid and the order placed.
+    CompleteCheckout,
 }
 
 pub fn next_cart_state(current: CartState, event: CartEvent) -> Option<CartState> {
@@ -49,6 +53,13 @@ pub fn next_cart_state(current: CartState, event: CartEvent) -> Option<CartState
         | (S::Retaxed, E::Cancel)
         | (S::GeoChecked, E::Cancel)
         | (S::CheckoutReady, E::Cancel) => Some(S::Cancelled),
+        // Checkout does not require an explicit start, so any open cart can complete.
+        (S::CartCreated, E::CompleteCheckout)
+        | (S::ItemsMutated, E::CompleteCheckout)
+        | (S::Repriced, E::CompleteCheckout)
+        | (S::Retaxed, E::CompleteCheckout)
+        | (S::GeoChecked, E::CompleteCheckout)
+        | (S::CheckoutReady, E::CompleteCheckout) => Some(S::Completed),
         _ => None,
     }
 }
@@ -149,6 +160,26 @@ mod tests {
         state = next_cart_state(state, CartEvent::GeoValidated).expect("geo");
         state = next_cart_state(state, CartEvent::MarkCheckoutReady).expect("ready");
         assert_eq!(state, CartState::CheckoutReady);
+    }
+
+    #[test]
+    fn a_completed_cart_is_final() {
+        assert_eq!(
+            next_cart_state(CartState::CheckoutReady, CartEvent::CompleteCheckout),
+            Some(CartState::Completed)
+        );
+        for event in [
+            CartEvent::ItemChanged,
+            CartEvent::MarkCheckoutReady,
+            CartEvent::Cancel,
+            CartEvent::CompleteCheckout,
+        ] {
+            assert_eq!(next_cart_state(CartState::Completed, event), None);
+        }
+        assert_eq!(
+            next_cart_state(CartState::Cancelled, CartEvent::CompleteCheckout),
+            None
+        );
     }
 
     #[test]

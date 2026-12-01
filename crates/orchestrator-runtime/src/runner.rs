@@ -269,6 +269,11 @@ impl Runner {
         if !validation.valid {
             return Err(RunnerError::Validation(validation.errors));
         }
+        if let Some(target) = mutated_cart(&command, cart_id) {
+            if let Some(cart) = self.event_store.get_cart_snapshot(&target).await {
+                ensure_open(&cart)?;
+            }
+        }
 
         match command {
             CartCommand::CreateCart(payload) => {
@@ -290,6 +295,7 @@ impl Runner {
                     adjustment_codes: Vec::new(),
                     discounts: Vec::new(),
                     discount_minor: 0,
+                    order_id: None,
                 };
                 self.event_store
                     .append_cart_event(
@@ -1070,6 +1076,7 @@ impl Runner {
 
         let receipt = self.providers.receipt.generate(cart, &result).await?;
         result.receipt_payload = Some(receipt.content);
+        self.complete_cart(request.cart_id, &order_id).await?;
         self.reservation_store
             .finalize_cart(request.cart_id)
             .await?;
@@ -1430,6 +1437,34 @@ impl Runner {
         Ok(projection)
     }
 
+    /// Record that the cart's checkout placed `order_id`: the cart becomes
+    /// `Completed` and refuses further changes. The payment has already
+    /// moved, so a cart that cannot take the transition is counted, not failed.
+    async fn complete_cart(&self, cart_id: CartId, order_id: &str) -> Result<(), RunnerError> {
+        if let Some(mut cart) = self.event_store.get_cart_snapshot(&cart_id).await {
+            cart.status = CartStatus::Completed;
+            cart.order_id = Some(order_id.to_string());
+            cart.version += 1;
+            self.event_store.put_cart_snapshot(cart).await?;
+        }
+        self.event_store
+            .append_cart_event(
+                cart_id,
+                CartStreamEvent::CheckoutCompleted {
+                    order_id: order_id.to_string(),
+                },
+            )
+            .await?;
+        if self
+            .transition_cart(cart_id, CartEvent::CompleteCheckout)
+            .await
+            .is_err()
+        {
+            orchestrator_observability::incr("cart_complete_transition_skipped_total");
+        }
+        Ok(())
+    }
+
     async fn transition_cart(&self, cart_id: CartId, event: CartEvent) -> Result<(), RunnerError> {
         let current = self
             .event_store
@@ -1467,6 +1502,8 @@ impl Runner {
                 return Err(RunnerError::CartTenantMismatch);
             }
         }
+        // A completed checkout is never charged again, whatever the key.
+        ensure_open(&cart)?;
 
         if cart.version != request.cart_version {
             return Err(RunnerError::CartVersionConflict {
@@ -1599,6 +1636,31 @@ impl Runner {
 /// There is no real checkout request at this point, so the cart itself supplies
 /// the tenant, merchant and destination. Passing blanks here would hide the cart's
 /// shipping country from the provider and quietly allow blocked destinations.
+/// The cart a changing command targets; reads and creation change none.
+fn mutated_cart(command: &CartCommand, cart_id: Option<CartId>) -> Option<CartId> {
+    match command {
+        CartCommand::CreateCart(_) | CartCommand::GetCart(_) => None,
+        CartCommand::StartCheckout(payload) => Some(payload.cart_id),
+        CartCommand::CancelCart(payload) => Some(payload.cart_id),
+        _ => cart_id,
+    }
+}
+
+/// Completed and canceled carts are final.
+fn ensure_open(cart: &CartProjection) -> Result<(), RunnerError> {
+    match cart.status {
+        CartStatus::Completed => {
+            orchestrator_observability::incr("cart_closed_refusals_total");
+            Err(RunnerError::CheckoutCompleted)
+        }
+        CartStatus::Cancelled => {
+            orchestrator_observability::incr("cart_closed_refusals_total");
+            Err(RunnerError::CartCanceled)
+        }
+        _ => Ok(()),
+    }
+}
+
 fn totals_of(cart: &CartProjection) -> TotalsBreakdown {
     TotalsBreakdown {
         subtotal_minor: cart.subtotal_minor,
@@ -1666,6 +1728,10 @@ pub enum RunnerError {
     CartVersionConflict { expected: u64, current: u64 },
     #[error("cart belongs to another tenant")]
     CartTenantMismatch,
+    #[error("the checkout is completed and can no longer change")]
+    CheckoutCompleted,
+    #[error("the cart is canceled and can no longer change")]
+    CartCanceled,
     #[error("geo policy blocked this cart's destination")]
     GeoBlocked,
     #[error(

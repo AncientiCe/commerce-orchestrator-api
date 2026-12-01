@@ -166,6 +166,20 @@ impl AcpError {
             (StatusCode::FORBIDDEN, _) => {
                 Self::new(status, "invalid_request", "forbidden", message, None)
             }
+            (StatusCode::CONFLICT, "CHECKOUT_COMPLETED") => Self::new(
+                status,
+                "invalid_request",
+                "checkout_session_completed",
+                message,
+                Some("$.id"),
+            ),
+            (StatusCode::CONFLICT, "CART_CANCELED") => Self::new(
+                status,
+                "invalid_request",
+                "checkout_session_canceled",
+                message,
+                Some("$.id"),
+            ),
             (StatusCode::CONFLICT, _) => idempotency_conflict(),
             (_, "PAYMENT_ERROR") => Self::new(
                 StatusCode::PAYMENT_REQUIRED,
@@ -430,6 +444,19 @@ pub(crate) async fn run_acp_get_session(
         .map_err(|e| session_error(e.into()))?;
     if let Some(outcome) = outcome {
         show_outcome(state, id, &mut session, &outcome).await?;
+    } else if let Some(order_id) = &projection.order_id {
+        let order = state
+            .facade
+            .get_order(order_id)
+            .await
+            .map_err(|e| session_error(e.into()))?;
+        if let Some(order) = order {
+            session["order"] = json!({
+                "id": order.order_id,
+                "checkout_session_id": id,
+                "permalink_url": absolute_url(&state.discovery_base_url, &order.permalink_url),
+            });
+        }
     }
     Ok(session)
 }
@@ -708,12 +735,15 @@ pub(crate) async fn run_acp_cancel_session(
     }
     let cart_id = session_id(id)?;
     let current = load(state, auth, cart_id).await.map_err(session_error)?;
-    if current.status == CartStatus::Cancelled {
+    if matches!(
+        current.status,
+        CartStatus::Cancelled | CartStatus::Completed
+    ) {
         return Err(AcpError::new(
             StatusCode::METHOD_NOT_ALLOWED,
             "invalid_request",
             "session_not_cancelable",
-            format!("Checkout session {id} is already canceled"),
+            format!("Checkout session {id} is already canceled or completed"),
             Some("$.id"),
         ));
     }
@@ -869,6 +899,7 @@ fn totals(projection: &CartProjection) -> Vec<Value> {
 pub(crate) fn acp_session(projection: &CartProjection) -> Value {
     let status = match projection.status {
         CartStatus::Cancelled => "canceled",
+        CartStatus::Completed => "completed",
         _ if projection.lines.is_empty() => "not_ready_for_payment",
         _ => "ready_for_payment",
     };

@@ -658,15 +658,24 @@ pub(crate) async fn run_ucp_get_checkout(
     let projection = load_ucp_cart(state, auth, id).await?;
     orchestrator_observability::incr("ucp_checkout_get_total");
     let cart_id = projection.cart_id;
-    let checkout = UcpCartResponseDto::from(projection).into_checkout(&state.payment_handlers);
-    match state
+    let order_id = projection.order_id.clone();
+    let mut checkout = UcpCartResponseDto::from(projection).into_checkout(&state.payment_handlers);
+    if let Some(outcome) = state
         .facade
         .checkout_outcome(&auth.tenant_id, &cart_id)
         .await?
     {
-        Some(outcome) => ucp_checkout_with_outcome(state, checkout, &outcome).await,
-        None => Ok(checkout),
+        return ucp_checkout_with_outcome(state, checkout, &outcome).await;
     }
+    if let Some(order_id) = order_id {
+        if let Some(order) = state.facade.get_order(&order_id).await? {
+            checkout.order = Some(crate::dto::UcpOrderRefDto {
+                id: order.order_id,
+                permalink_url: absolute_url(&state.discovery_base_url, &order.permalink_url),
+            });
+        }
+    }
+    Ok(checkout)
 }
 
 /// A UCP checkout showing a checkout outcome: the pending 3DS2 action, the

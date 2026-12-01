@@ -48,6 +48,7 @@ jobs:
           cargo test -p orchestrator-http --test mpp_checkout_test
           cargo test -p orchestrator-http --test ucp_payment_authentication_test
           cargo test -p orchestrator-http --test acp_delegate_authentication_test
+          cargo test -p orchestrator-http --test checkout_terminal_status_test
           cargo test -p orchestrator-api --test payment_authentication
 
   postgres:
