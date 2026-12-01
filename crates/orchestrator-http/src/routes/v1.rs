@@ -955,11 +955,11 @@ async fn execute_checkout(
     };
     let result = state
         .facade
-        .execute_checkout_authorized(&auth_ctx, request.clone())
+        .execute_checkout_authorized(&auth_ctx, request)
         .await?;
     let dto: TransactionResultDto = result.clone().into();
     match paid {
-        Some(paid) => paid.respond(&request, result, dto),
+        Some(paid) => paid.respond(result, dto),
         None => Ok(Json(dto).into_response()),
     }
 }
@@ -1234,7 +1234,7 @@ async fn mcp_message(
         return axum::http::StatusCode::ACCEPTED.into_response();
     }
     let id = message.get("id").cloned();
-    let request = match serde_json::from_value::<orchestrator_mcp::JsonRpcRequest>(message) {
+    let mut request = match serde_json::from_value::<orchestrator_mcp::JsonRpcRequest>(message) {
         Ok(request) => request,
         Err(_) => {
             return crate::mcp_transport::rpc_error(
@@ -1246,16 +1246,35 @@ async fn mcp_message(
             )
         }
     };
+    // MPP over MCP: a paid `execute_checkout` answers its challenge in `_meta`.
+    let paid = match &state.mpp {
+        Some(settings) => match crate::mpp::mcp_gate(settings, &state, &mut request).await {
+            crate::mpp::McpGate::Pass => None,
+            crate::mpp::McpGate::Paid(paid) => Some(paid),
+            crate::mpp::McpGate::Respond(response) => {
+                return crate::mcp_transport::finish(
+                    era,
+                    &request.method,
+                    Json(response).into_response(),
+                )
+                .await
+            }
+        },
+        None => None,
+    };
     let header_version = headers
         .get("mcp-protocol-version")
         .and_then(|v| v.to_str().ok());
-    let response = orchestrator_mcp::handle_mcp_request_with_version(
+    let mut response = orchestrator_mcp::handle_mcp_request_with_version(
         &request,
         &state.facade,
         &auth_ctx,
         header_version,
     )
     .await;
+    if let Some(paid) = paid {
+        response = paid.respond(response);
+    }
     crate::mcp_transport::finish(era, &request.method, Json(response).into_response()).await
 }
 

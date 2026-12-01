@@ -1932,6 +1932,7 @@ dependencies = [
  "provider-mocks",
  "reqwest",
  "serde",
+ "serde_jcs",
  "serde_json",
  "serde_norway",
  "sha2",
