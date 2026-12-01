@@ -57,7 +57,7 @@ A merchant has one catalog and one payment provider. Instead of building every p
 | [A2A](https://a2a-protocol.org) | `1.0` (`0.3` envelopes and `message/send` accepted) | Agent Card at `/.well-known/agent-card.json`, `SendMessage` and `SendStreamingMessage` (SSE) over the HTTP+JSON and JSON-RPC bindings |
 | [MCP](https://modelcontextprotocol.io) | `2026-07-28` (plus `2025-11-25`, `2024-11-05`) | JSON-RPC tool server for cart, checkout, catalog and orders ([binding](docs/mcp-binding.md)) |
 | [AP2](https://ap2-protocol.org) | `0.2` | Mandate verification on checkout (`AP2_STRICT=1`) |
-| [MPP](https://mpp.dev) | `draft-httpauth-payment-01` | `402` `Payment` challenge, credential and receipt flow on REST checkout |
+| [MPP](https://mpp.dev) | `draft-httpauth-payment-01` | `402` `Payment` challenge, credential and receipt flow on REST checkout; the MPP MCP transport (`-32042`, `_meta` credential and receipt) on the native MCP `execute_checkout` tool |
 | HTTP Message Signatures | RFC 9421 + RFC 9530 | Ed25519 or ES256 request verification, signed responses and signed webhooks, key rotation by `kid` |
 | Web Bot Auth | `draft-ietf-webbotauth-httpsig-protocol-01` | Optional agent operator identity on `/api/v1` |
 

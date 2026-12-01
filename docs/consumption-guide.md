@@ -273,6 +273,17 @@ sequenceDiagram
   end
 ```
 
+#### MPP over MCP
+
+The native MCP server (`POST /api/v1/mcp/message`) runs the same flow for the `execute_checkout` tool, in the MPP MCP transport's JSON form, whenever `MPP_CHALLENGE_SECRET` is set:
+
+- Without a credential the call fails with JSON-RPC error `-32042` (`Payment Required`). `error.data.challenges[0]` is the challenge as a JSON object, `error.data.problem` the RFC 9457 problem. The challenge has no `header` parameter, and its `digest` covers the JCS-canonical tool `arguments` instead of an HTTP body.
+- Retry with the same `arguments` and the credential object (not base64url) in `params._meta["org.paymentauth/credential"]`.
+- On success the transaction result carries `_meta["org.paymentauth/receipt"]` with the same fields as `Payment-Receipt`.
+- Refusals are `-32042` with a fresh challenge and the problem types above; a proof your payment provider refuses is `-32043`.
+
+The [MCP binding](mcp-binding.md#mpp-payments-on-execute_checkout) has the full wire shapes. MPP is not available on the UCP, ACP or A2A checkout bindings: none of those specifications defines an MPP handler, instrument or message part ([conformance matrix](standards/conformance-matrix.md#mpp-machine-payments-protocol)).
+
 **Response (success):** Transaction result with `transaction_id`, `status`, `totals_breakdown`, `payment_reference`, `receipt_payload`, `correlation_id`, `payment_state`, `order_id`.
 
 #### Amount integrity

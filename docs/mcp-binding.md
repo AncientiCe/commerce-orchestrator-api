@@ -147,6 +147,63 @@ Seventeen tools cover the lifecycle. Every one maps to a facade operation that t
 | `get_order` | `order_id` |
 | `list_orders` | `tenant_id` |
 
+### MPP payments on `execute_checkout`
+
+With `MPP_CHALLENGE_SECRET` set, an `execute_checkout` call whose `payment_intent.payment_method_type` is `mpp` is paid through the MPP MCP transport, the JSON-RPC form of the `Payment` authentication scheme the REST checkout uses ([consumption guide](consumption-guide.md#mpp-over-mcp)):
+
+1. **Call without a credential.** The answer is HTTP `200` with JSON-RPC error `-32042` `Payment Required`:
+
+   ```json
+   {
+     "jsonrpc": "2.0", "id": 9,
+     "error": {
+       "code": -32042, "message": "Payment Required",
+       "data": {
+         "httpStatus": 402,
+         "challenges": [{
+           "id": "…", "realm": "shop.example.com", "method": "tempo", "intent": "charge",
+           "request": "<base64url JSON>", "expires": "2026-12-01T12:05:00Z",
+           "digest": "sha-256=:…:", "opaque": "…"
+         }],
+         "problem": { "type": "https://paymentauth.org/problems/payment-required", "title": "Payment Required", "status": 402, "detail": "…" }
+       }
+     }
+   }
+   ```
+
+   `request` decodes to `{"amount": "<amount_minor>", "currency": "<lowercase ISO 4217>"}`. `digest` is the RFC 9530 digest of the JCS-canonical (RFC 8785) `arguments` object, so the retry must send the same arguments.
+2. **Pay, then call again** with the same `arguments` and the credential as a JSON object in `params._meta["org.paymentauth/credential"]`: `{ "challenge": { …echoed… }, "payload": { …method-specific proof… }, "source": "…" }`.
+3. **On success** the result is the transaction result with `_meta["org.paymentauth/receipt"]`: `{ "status": "success", "method", "timestamp", "reference", "challengeId" }`. Under `2026-07-28` it sits beside the server's own `_meta` keys.
+
+The credential is checked and claimed exactly as over HTTP, then handed to the payment provider base64url-encoded in `token_or_reference`, the same bytes a REST `Payment-Authorization` credential carries. Refusals carry a fresh challenge:
+
+| Code | Problem `type` (under `https://paymentauth.org/problems/`) | Cause |
+|---|---|---|
+| `-32042` | `malformed-credential` | The `_meta` credential is not the draft's JSON shape |
+| `-32042` | `invalid-challenge` | Not issued by this deployment for these arguments, edited (amount, realm, …), or already used |
+| `-32042` | `payment-expired` | The challenge's `expires` has passed |
+| `-32043` | `verification-failed` | The payment provider did not accept the proof (`Payment Verification Failed`) |
+
+Other tools, other payment methods and deployments without `MPP_CHALLENGE_SECRET` are not challenged, and a `_meta` credential sent to them is ignored. `server/discover` and `tools/list` do not advertise MPP, because no MPP MCP transport source defines a key for it; the `-32042` challenge is the signal. UCP's and ACP's MCP bindings do not take MPP: their `complete_checkout` tools pay through the protocol's own payment handlers, and neither protocol defines an MPP handler.
+
+```mermaid
+sequenceDiagram
+  participant Agent
+  participant Orchestrator
+  participant PSP as Payment provider
+  Agent->>Orchestrator: tools/call execute_checkout (payment_method_type=mpp)
+  Orchestrator-->>Agent: error -32042, data.challenges (bound to the arguments)
+  Agent->>Agent: pay with the method, build credential
+  Agent->>Orchestrator: same arguments + _meta org.paymentauth/credential
+  Orchestrator->>Orchestrator: verify binding, expiry and digest, then claim the id once
+  Orchestrator->>PSP: authorize (credential as token_or_reference)
+  alt proof accepted
+    Orchestrator-->>Agent: result + _meta org.paymentauth/receipt
+  else proof refused
+    Orchestrator-->>Agent: error -32043 + fresh challenge
+  end
+```
+
 ### Payments
 
 `capture_payment`, `void_payment`, and `refund_payment` all take `tenant_id`, `merchant_id`, `transaction_id`, `amount_minor`, `idempotency_key` and return `{ success, reference }`.
@@ -211,12 +268,15 @@ Tool and dispatch failures come back as JSON-RPC errors with HTTP `200`; transpo
 | `403` | `-32600` | `Origin` not allowed (the error has no `id`) |
 | `400` | `-32700` / `-32600` | Body is not JSON / not a JSON-RPC request |
 | `200` | `-32603` | Tool failure: unknown tool, missing argument, or a facade error such as a rejected fulfillment option or a failed provider call |
+| `200` | `-32042` / `-32043` | MPP payment required / payment verification failed on `execute_checkout` ([MPP payments](#mpp-payments-on-execute_checkout)) |
 
 Other transport-level problems (a missing or invalid bearer token, a missing or stale signature) are ordinary HTTP errors and never reach the JSON-RPC layer.
 
 ## Observability
 
 Every message records `orchestrator_operation_calls_total{operation="mcp_tool_call"}` and the matching latency histogram, split by `success`/`error`, plus a per-tool counter and a counter for the negotiated protocol version. Unsupported version requests increment `mcp_version_unsupported_total`.
+
+MPP on `execute_checkout` counts the shared `mpp_challenge_issued_total`, `mpp_receipt_issued_total` and `mpp_credential_rejected_<problem>_total`, and the same counters with an `mpp_mcp_` prefix for this transport alone; `orchestrator_operation_calls_total{operation="mpp_mcp_credential_check"}` and its histogram time the credential check, split by `accepted`/`challenged`/`error`.
 
 Requests refused by the [Streamable HTTP rules](#streamable-http-rules), on any MCP endpoint, increment `mcp_transport_rejected_<reason>_total` with reason `origin`, `unsupported_protocol_version` or `header_mismatch`.
 
