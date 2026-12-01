@@ -23,12 +23,12 @@ use axum::Json;
 use orchestrator_api::{
     cancel_cart_command, cart_id_to_acp_cart_id, cart_id_to_acp_session_id, get_cart_command,
     negotiate_acp_version, parse_acp_cart_id, parse_acp_session_id, start_checkout_command,
-    AcpVersionError, AuthContext, ACP_API_VERSION,
+    AcpVersionError, AuthContext, FacadeError, ACP_API_VERSION,
 };
 use orchestrator_core::contract::{
-    AddItemPayload, CartCommand, CartId, CartProjection, CartStatus, CheckoutRequest,
-    CreateCartPayload, CustomerHint, PaymentIntent, RemoveItemPayload, TransactionStatus,
-    UpdateItemQtyPayload,
+    AddItemPayload, AuthenticationResult, CartCommand, CartId, CartProjection, CartStatus,
+    CheckoutRequest, CreateCartPayload, CustomerHint, PaymentAuthentication, PaymentIntent,
+    RemoveItemPayload, TransactionResult, TransactionStatus, UpdateItemQtyPayload,
 };
 use serde_json::{json, Map, Value};
 
@@ -419,11 +419,112 @@ pub(crate) async fn run_acp_get_session(
     auth: &AuthContext,
     id: &str,
 ) -> Result<Value, AcpError> {
-    let projection = load(state, auth, session_id(id)?)
-        .await
-        .map_err(session_error)?;
+    let cart_id = session_id(id)?;
+    let projection = load(state, auth, cart_id).await.map_err(session_error)?;
     orchestrator_observability::incr("acp_checkout_session_get_total");
-    Ok(acp_session(&projection))
+    let mut session = acp_session(&projection);
+    let outcome = state
+        .facade
+        .checkout_outcome(&auth.tenant_id, &cart_id)
+        .await
+        .map_err(|e| session_error(e.into()))?;
+    if let Some(outcome) = outcome {
+        show_outcome(state, id, &mut session, &outcome).await?;
+    }
+    Ok(session)
+}
+
+/// Show where a session's checkout stands on its `CheckoutSession`:
+/// `authentication_required` with `authentication_metadata` and a
+/// `requires_3ds` message while paused for 3DS2, `completed` with the order
+/// once paid, and a `payment_declined` message when payment failed.
+async fn show_outcome(
+    state: &AppState,
+    id: &str,
+    session: &mut Value,
+    outcome: &TransactionResult,
+) -> Result<(), AcpError> {
+    match (outcome.status, outcome.authentication.as_deref()) {
+        (TransactionStatus::AuthenticationRequired, Some(authentication)) => {
+            show_authentication_required(session, authentication);
+        }
+        (TransactionStatus::Completed, _) => {
+            if let Some(order) = session_order(state, id, outcome).await? {
+                session["status"] = json!("completed");
+                session["order"] = order;
+            }
+        }
+        (status, _) => {
+            session["messages"] = json!([message_error(
+                "payment_declined",
+                &format!("checkout ended {status:?}"),
+            )]);
+        }
+    }
+    Ok(())
+}
+
+fn message_error(code: &str, content: &str) -> Value {
+    json!({ "type": "error", "code": code, "content_type": "plain", "content": content })
+}
+
+fn show_authentication_required(session: &mut Value, authentication: &PaymentAuthentication) {
+    session["status"] = json!("authentication_required");
+    if let (Some(acquirer), Some(directory_server)) = (
+        authentication.acquirer_details.as_ref(),
+        authentication.directory_server.as_deref(),
+    ) {
+        session["authentication_metadata"] = json!({
+            "acquirer_details": acquirer,
+            "directory_server": directory_server,
+        });
+    }
+    session["messages"] = json!([message_error(
+        "requires_3ds",
+        "Authenticate the buyer with 3DS2 through delegate authentication, then complete again with authentication_result",
+    )]);
+}
+
+/// The ACP `order` of a completed checkout.
+async fn session_order(
+    state: &AppState,
+    id: &str,
+    outcome: &TransactionResult,
+) -> Result<Option<Value>, AcpError> {
+    let Some(order_id) = &outcome.order_id else {
+        return Ok(None);
+    };
+    let order = state
+        .facade
+        .get_order(order_id)
+        .await
+        .map_err(|e| session_error(e.into()))?;
+    Ok(order.map(|order| {
+        json!({
+            "id": order.order_id,
+            "checkout_session_id": id,
+            "permalink_url": absolute_url(&state.discovery_base_url, &order.permalink_url),
+        })
+    }))
+}
+
+/// An ACP `AuthenticationResult` (already schema-checked) as the domain result.
+fn authentication_result(value: &Value) -> Result<AuthenticationResult, AcpError> {
+    let details = &value["outcome_details"];
+    let text = |field: &str| details[field].as_str().map(str::to_string);
+    Ok(AuthenticationResult {
+        outcome: serde_json::from_value(value["outcome"].clone()).map_err(|_| {
+            AcpError::invalid(
+                "invalid_payload",
+                "authentication_result.outcome is not an ACP outcome",
+                Some("$.authentication_result.outcome"),
+            )
+        })?,
+        electronic_commerce_indicator: text("electronic_commerce_indicator"),
+        three_ds_cryptogram: text("three_ds_cryptogram"),
+        transaction_id: text("transaction_id"),
+        version: text("version"),
+    })
 }
 
 /// ACP Update Checkout Session: `line_items`, when sent, replace the items.
@@ -470,6 +571,27 @@ pub(crate) async fn run_acp_complete_session(
         })?
         .to_string();
     let cart_id = session_id(id)?;
+    if let Some(result) = body.get("authentication_result") {
+        // Delegate authentication finished: resume the paused checkout with it.
+        let result = authentication_result(result)?;
+        let outcome = state
+            .facade
+            .submit_authentication_result(&auth.tenant_id, &cart_id, result)
+            .await
+            .map_err(|error| match error {
+                FacadeError::NoPendingAuthentication => AcpError::new(
+                    StatusCode::CONFLICT,
+                    "invalid_request",
+                    "authentication_not_pending",
+                    format!("Checkout session {id} is not waiting for 3DS authentication"),
+                    Some("$.authentication_result"),
+                ),
+                error => session_error(error.into()),
+            })?;
+        orchestrator_observability::incr("acp_checkout_session_authentication_result_total");
+        let projection = load(state, auth, cart_id).await.map_err(session_error)?;
+        return complete_outcome(state, id, cart_id, &projection, &outcome).await;
+    }
     let mut projection = load(state, auth, cart_id).await.map_err(session_error)?;
     if projection.status == CartStatus::Draft {
         projection = dispatch(
@@ -517,6 +639,19 @@ pub(crate) async fn run_acp_complete_session(
         .execute_checkout_authorized(auth, request)
         .await
         .map_err(|e| session_error(e.into()))?;
+    complete_outcome(state, id, cart_id, &projection, &result).await
+}
+
+/// The answer to Complete Checkout Session for a checkout `result`: the
+/// session with its order, the session asking for 3DS2 authentication, or a
+/// `payment_declined` error. A key spent on another session is a conflict.
+async fn complete_outcome(
+    state: &AppState,
+    id: &str,
+    cart_id: CartId,
+    projection: &CartProjection,
+    result: &TransactionResult,
+) -> Result<Value, AcpError> {
     let order = match &result.order_id {
         Some(order_id) => state
             .facade
@@ -532,10 +667,10 @@ pub(crate) async fn run_acp_complete_session(
         orchestrator_observability::incr("acp_idempotency_conflict_total");
         return Err(idempotency_conflict());
     }
-    match (result.status, order) {
-        (TransactionStatus::Completed, Some(order)) => {
+    match (result.status, order, result.authentication.as_deref()) {
+        (TransactionStatus::Completed, Some(order), _) => {
             orchestrator_observability::incr("acp_checkout_session_complete_total");
-            let mut session = acp_session(&projection);
+            let mut session = acp_session(projection);
             session["status"] = json!("completed");
             session["order"] = json!({
                 "id": order.order_id,
@@ -544,7 +679,13 @@ pub(crate) async fn run_acp_complete_session(
             });
             Ok(session)
         }
-        (status, _) => Err(AcpError::new(
+        (TransactionStatus::AuthenticationRequired, _, Some(authentication)) => {
+            orchestrator_observability::incr("acp_checkout_session_authentication_required_total");
+            let mut session = acp_session(projection);
+            show_authentication_required(&mut session, authentication);
+            Ok(session)
+        }
+        (status, _, _) => Err(AcpError::new(
             StatusCode::PAYMENT_REQUIRED,
             "processing_error",
             "payment_declined",
