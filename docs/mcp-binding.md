@@ -282,7 +282,7 @@ Requests refused by the [Streamable HTTP rules](#streamable-http-rules), on any 
 
 ## MCP registry metadata
 
-[`server.json`](../server.json) at the repository root describes this server in the format of the [MCP Registry](https://registry.modelcontextprotocol.io) (schema `2025-12-11`), as `io.github.AncientiCe/commerce-orchestrator`:
+[`server.json`](https://github.com/AncientiCe/commerce-orchestrator-api/blob/main/server.json) at the repository root describes this server in the format of the [MCP Registry](https://registry.modelcontextprotocol.io) (schema `2025-12-11`), as `io.github.AncientiCe/commerce-orchestrator`:
 
 - **OCI package**: the published image `ghcr.io/ancientice/commerce-orchestrator-api`, reached at `http://localhost:8080/api/v1/mcp/message` once it runs. Without configuration it starts in development mode against mock providers. The image carries the `io.modelcontextprotocol.server.name` label the registry uses to check ownership.
 - **Remote**: `https://{orchestrator_host}/api/v1/mcp/message` with a bearer token, because every merchant runs its own deployment and there is no shared hosted endpoint.
