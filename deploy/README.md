@@ -7,19 +7,19 @@ For the full path from plugging your APIs to deployment and validation, see [Plu
 Each release tag publishes the server image to GitHub Container Registry:
 
 ```bash
-docker pull ghcr.io/ancientice/commerce-orchestrator-api:0.12.0
+docker pull ghcr.io/ancientice/commerce-orchestrator-api:0.13.0
 ```
 
-- Tags: the release version (`0.12.0`) and `latest`. Pin the version in production.
+- Tags: the release version (`0.13.0`) and `latest`. Pin the version in production.
 - Platforms: `linux/amd64` and `linux/arm64`.
-- Attestations: an SPDX SBOM and SLSA build provenance are attached to the image. Inspect them with `docker buildx imagetools inspect ghcr.io/ancientice/commerce-orchestrator-api:0.12.0 --format '{{ json .SBOM }}'`, or verify the provenance with `gh attestation verify oci://ghcr.io/ancientice/commerce-orchestrator-api:0.12.0 --repo AncientiCe/commerce-orchestrator-api`.
+- Attestations: an SPDX SBOM and SLSA build provenance are attached to the image. Inspect them with `docker buildx imagetools inspect ghcr.io/ancientice/commerce-orchestrator-api:0.13.0 --format '{{ json .SBOM }}'`, or verify the provenance with `gh attestation verify oci://ghcr.io/ancientice/commerce-orchestrator-api:0.13.0 --repo AncientiCe/commerce-orchestrator-api`.
 - The image runs as `nobody`, listens on `0.0.0.0:8080` and exposes `/metrics` on the same port.
 
 Try it locally in development mode, with mock providers and no database:
 
 ```bash
 docker run --rm -p 8080:8080 -e ENV=development -e PERSISTENCE_PATH=/tmp/data \
-  ghcr.io/ancientice/commerce-orchestrator-api:0.12.0
+  ghcr.io/ancientice/commerce-orchestrator-api:0.13.0
 ```
 
 ## Helm
@@ -82,7 +82,7 @@ There is no PersistentVolumeClaim: **all durable state lives in PostgreSQL**. No
 Override image:
 
 ```bash
-kubectl set image deployment/orchestrator-api orchestrator-server=ghcr.io/ancientice/commerce-orchestrator-api:0.12.0
+kubectl set image deployment/orchestrator-api orchestrator-server=ghcr.io/ancientice/commerce-orchestrator-api:0.13.0
 ```
 
 ## Migrations
@@ -92,7 +92,7 @@ The server applies migrations on startup under a PostgreSQL advisory lock, so co
 ```bash
 kubectl apply -f deploy/kubernetes/job-migrate.yaml
 kubectl wait --for=condition=complete job/orchestrator-api-migrate --timeout=5m
-kubectl set image deployment/orchestrator-api orchestrator-server=ghcr.io/ancientice/commerce-orchestrator-api:0.12.0
+kubectl set image deployment/orchestrator-api orchestrator-server=ghcr.io/ancientice/commerce-orchestrator-api:0.13.0
 ```
 
 The Job runs the same image as the server with `--migrate`, which applies pending migrations and exits. `MIGRATE_ONLY=true` does the same thing if your platform only lets you set environment variables.

@@ -56,7 +56,7 @@ What is in place:
 
 What to weigh:
 
-- It is pre-1.0 (`0.12.0`). Minor versions can change behaviour; the [changelog](https://github.com/AncientiCe/commerce-orchestrator-api/blob/main/CHANGELOG.md) says what changed and how to upgrade.
+- It is pre-1.0 (`0.13.0`). Minor versions can change behaviour; the [changelog](https://github.com/AncientiCe/commerce-orchestrator-api/blob/main/CHANGELOG.md) says what changed and how to upgrade.
 - Releases are source-only. Nothing is published to crates.io; you build from a pinned tag, or build the Docker image from the `Dockerfile`.
 - Some protocol features are not implemented yet, such as ACP's MCP transport binding. The [conformance matrix](standards/conformance-matrix.md) has the full list.
 

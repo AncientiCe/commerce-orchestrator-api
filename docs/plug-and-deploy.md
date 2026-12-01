@@ -225,7 +225,7 @@ Without `ENV=production` the orchestrator runs in development mode: it uses buil
 
 1. **Get the image.** Each release tag publishes a multi-arch (`linux/amd64`, `linux/arm64`) image to GitHub Container Registry, with an SBOM and build provenance attached. The manifests already reference it:
    ```bash
-   docker pull ghcr.io/ancientice/commerce-orchestrator-api:0.12.0
+   docker pull ghcr.io/ancientice/commerce-orchestrator-api:0.13.0
    ```
    To run your own build instead, build from the repo root, push it to your registry, and override the image in step 5:
    ```bash
@@ -248,7 +248,7 @@ Without `ENV=production` the orchestrator runs in development mode: it uses buil
    ```
 5. **Override image** to pin a different tag or run your own build:
    ```bash
-   kubectl set image deployment/orchestrator-api orchestrator-server=ghcr.io/ancientice/commerce-orchestrator-api:0.12.0
+   kubectl set image deployment/orchestrator-api orchestrator-server=ghcr.io/ancientice/commerce-orchestrator-api:0.13.0
    ```
 6. **Ensure database reachability** from the orchestrator pod (network policy, DNS, credentials, and TLS as required by your platform). The shipped NetworkPolicy allows egress to TCP 5432.
 7. **Scale safely**: the manifests ship two replicas. All durable state is in PostgreSQL, outbox dequeue uses `FOR UPDATE SKIP LOCKED`, and idempotency keys are stored centrally, so replicas neither double-deliver nor double-charge. Tune the connection pool and database capacity as you scale.

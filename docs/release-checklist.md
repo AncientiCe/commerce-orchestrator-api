@@ -36,7 +36,7 @@ Before cutting a release (e.g. GitHub tag and release notes), complete the follo
 ## Release
 
 - [ ] Push the release commit and wait until **CI** and **Audit** pass on that exact commit. Only then tag it.
-- [ ] Create and push an annotated tag (e.g. `v0.12.0`): `git tag -a v0.12.0 -m "v0.12.0"` then `git push origin v0.12.0`.
+- [ ] Create and push an annotated tag (e.g. `v0.13.0`): `git tag -a v0.13.0 -m "v0.13.0"` then `git push origin v0.13.0`.
 - [ ] Nothing else to do for the GitHub release: pushing the tag runs the **Release** workflow (`.github/workflows/release.yml`), which publishes the release with that version's `CHANGELOG.md` section copied verbatim as its notes. It fails, and publishes nothing, if `CHANGELOG.md` has no `## [x.y.z]` section for the tag. The notes come from `CHANGELOG.md` as it is at the tagged commit, so get the section right before tagging, and use absolute links, because relative ones break on the release page.
 - [ ] The same tag push runs the **Container image** workflow (`.github/workflows/image.yml`): it builds `linux/amd64` and `linux/arm64` on native runners and publishes `ghcr.io/ancientice/commerce-orchestrator-api:<version>` and `:latest` with an SBOM and build provenance. It fails, and publishes nothing, if the tag does not match the `Cargo.toml` version. Check the run is green and `docker pull ghcr.io/ancientice/commerce-orchestrator-api:<version>` works. To publish an image for an older tag, run the workflow by hand with that tag.
 - [ ] First image only: the GHCR package starts private. Make it public in the package settings and link it to this repository so anyone can pull it.

@@ -7,7 +7,7 @@ One open-source Rust service that speaks the agentic commerce protocols (UCP, AC
 [![Rust](https://img.shields.io/badge/Rust-stable-orange?logo=rust&logoColor=white)](https://www.rust-lang.org/)
 [![Kubernetes-ready](https://img.shields.io/badge/Kubernetes-ready-326CE5?logo=kubernetes&logoColor=white)](deploy/README.md)
 [![Protocol Conformance](https://img.shields.io/badge/Protocols-UCP%20%7C%20A2A%20%7C%20AP2%20%7C%20ACP%20%7C%20MCP-blueviolet)](docs/standards/conformance-matrix.md)
-[![v0.12.0](https://img.shields.io/badge/version-0.12.0-blue)](CHANGELOG.md)
+[![v0.13.0](https://img.shields.io/badge/version-0.13.0-blue)](CHANGELOG.md)
 [![License: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20%2F%20Apache--2.0-green)](LICENSE-MIT)
 [![CI](https://img.shields.io/github/actions/workflow/status/AncientiCe/commerce-orchestrator-api/ci.yml?branch=main&label=CI)](https://github.com/AncientiCe/commerce-orchestrator-api/actions)
 
@@ -84,7 +84,7 @@ Or skip the build and run the published image (`linux/amd64` and `linux/arm64`):
 
 ```bash
 docker run --rm -p 8080:8080 -e ENV=development -e PERSISTENCE_PATH=/tmp/data \
-  ghcr.io/ancientice/commerce-orchestrator-api:0.12.0
+  ghcr.io/ancientice/commerce-orchestrator-api:0.13.0
 ```
 
 **3. Shop the way an agent would.** Discover the merchant, find a product, then go from cart to order:
