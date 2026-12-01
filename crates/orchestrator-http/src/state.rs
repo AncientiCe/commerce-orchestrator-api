@@ -119,6 +119,7 @@ impl AppState {
             identity_linking: self.facade.supports_identity_linking(),
             embedded_checkout: self.embedded_checkout().is_some(),
             payment_handlers: self.payment_handlers.clone(),
+            payment_authentication: self.facade.supports_payment_authentication(),
         }
     }
 

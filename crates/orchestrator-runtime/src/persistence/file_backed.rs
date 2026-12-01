@@ -8,6 +8,7 @@ use std::path::Path;
 use tokio::fs;
 use tokio::io::AsyncWriteExt;
 
+use crate::authentication::{CheckoutAuthenticationRecord, CheckoutAuthenticationStore};
 use crate::commit::CommitRecord;
 use crate::effects::OutboxMessage;
 use crate::events::CartStreamEvent;
@@ -63,6 +64,7 @@ pub struct PersistentStores {
     payment_state_store: std::sync::Arc<dyn PaymentStateStore>,
     mandate_dedupe_store: std::sync::Arc<dyn MandateDedupeStore>,
     webhook_store: std::sync::Arc<dyn WebhookStore>,
+    authentication_store: std::sync::Arc<dyn CheckoutAuthenticationStore>,
 }
 
 impl PersistentStores {
@@ -99,6 +101,9 @@ impl PersistentStores {
     pub fn webhook_store(&self) -> std::sync::Arc<dyn WebhookStore> {
         std::sync::Arc::clone(&self.webhook_store)
     }
+    pub fn authentication_store(&self) -> std::sync::Arc<dyn CheckoutAuthenticationStore> {
+        std::sync::Arc::clone(&self.authentication_store)
+    }
 }
 
 /// Open or create persistent stores at the given directory.
@@ -131,6 +136,10 @@ pub async fn open_persistent_stores(
         std::sync::Arc::new(FileBackedMandateDedupeStore::open(base.join("mandates.json")).await?);
     let webhook_store: std::sync::Arc<dyn WebhookStore> =
         std::sync::Arc::new(FileBackedWebhookStore::open(base.join("webhooks.json")).await?);
+    let authentication_store: std::sync::Arc<dyn CheckoutAuthenticationStore> = std::sync::Arc::new(
+        FileBackedCheckoutAuthenticationStore::open(base.join("checkout_authentication.json"))
+            .await?,
+    );
     Ok(PersistentStores {
         base,
         event_store,
@@ -144,7 +153,49 @@ pub async fn open_persistent_stores(
         payment_state_store,
         mandate_dedupe_store,
         webhook_store,
+        authentication_store,
     })
+}
+
+// --- FileBackedCheckoutAuthenticationStore ---
+
+#[derive(Clone)]
+struct FileBackedCheckoutAuthenticationStore {
+    path: std::path::PathBuf,
+    records: std::sync::Arc<
+        tokio::sync::RwLock<std::collections::HashMap<String, CheckoutAuthenticationRecord>>,
+    >,
+}
+
+impl FileBackedCheckoutAuthenticationStore {
+    async fn open(path: std::path::PathBuf) -> Result<Self, std::io::Error> {
+        let records =
+            load_json::<std::collections::HashMap<String, CheckoutAuthenticationRecord>>(&path)
+                .await
+                .unwrap_or_default();
+        Ok(Self {
+            path,
+            records: std::sync::Arc::new(tokio::sync::RwLock::new(records)),
+        })
+    }
+}
+
+#[async_trait]
+impl CheckoutAuthenticationStore for FileBackedCheckoutAuthenticationStore {
+    async fn put(&self, record: CheckoutAuthenticationRecord) -> Result<(), StoreError> {
+        let mut guard = self.records.write().await;
+        guard.insert(cart_id_key(&record.request.cart_id), record);
+        save_json(&self.path, &*guard).await?;
+        Ok(())
+    }
+
+    async fn get(&self, cart_id: &CartId) -> Option<CheckoutAuthenticationRecord> {
+        self.records
+            .read()
+            .await
+            .get(&cart_id_key(cart_id))
+            .cloned()
+    }
 }
 
 // --- FileBackedEventStore ---

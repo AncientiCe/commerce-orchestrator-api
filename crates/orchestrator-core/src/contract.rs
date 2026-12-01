@@ -193,6 +193,9 @@ pub struct CartProjection {
     /// Total discount deducted from `total_minor`, in minor units.
     #[serde(default)]
     pub discount_minor: i64,
+    /// The order a completed checkout of this cart placed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub order_id: Option<String>,
 }
 
 impl CartProjection {
@@ -251,6 +254,8 @@ pub enum CartStatus {
     Draft,
     CheckoutReady,
     Cancelled,
+    /// Paid: the checkout placed an order. Final, like `Cancelled`.
+    Completed,
 }
 
 /// Transaction terminal output after checkout execution.
@@ -265,6 +270,10 @@ pub struct TransactionResult {
     pub audit_trail_id: Option<String>,
     pub payment_state: PaymentState,
     pub order_id: Option<String>,
+    /// Present while `status` is [`TransactionStatus::AuthenticationRequired`]:
+    /// the 3DS2 step-up the buyer must finish before the payment can be authorized.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub authentication: Option<Box<PaymentAuthentication>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -275,6 +284,100 @@ pub enum TransactionStatus {
     AuthFailed,
     CommitFailed,
     TimedOut,
+    /// Paused, not terminal: the payment provider asked for 3DS2 authentication
+    /// and the checkout resumes once the result arrives.
+    AuthenticationRequired,
+}
+
+/// A 3DS2 step-up the payment provider requires before it will authorize.
+///
+/// The URLs are the provider's own hosted surfaces (an invisible device data
+/// collection page and the buyer-facing challenge page). Raw EMV 3DS payloads
+/// (CReq/CRes, AReq/ARes) stay between the provider and the buyer's browser.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PaymentAuthentication {
+    /// Provider id for this authentication, used to fetch or submit its result.
+    pub authentication_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device_data_collection_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub challenge_url: Option<String>,
+    /// Acquirer data an agent's authentication provider needs (ACP `authentication_metadata`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub acquirer_details: Option<AcquirerDetails>,
+    /// Card network directory server: `visa`, `mastercard` or `american_express`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub directory_server: Option<String>,
+    /// Set by the orchestrator, not the provider: the protocol-level payment
+    /// instrument the token came from, which UCP actions point back at.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub payment_instrument_id: Option<String>,
+    /// Set by the orchestrator, not the provider: the checkout's payment handler.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub payment_handler_id: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AcquirerDetails {
+    pub acquirer_bin: String,
+    pub acquirer_country: String,
+    pub acquirer_merchant_id: String,
+    pub merchant_name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub requestor_id: Option<String>,
+}
+
+/// Outcome of a 3DS2 authentication, in ACP's vocabulary.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AuthenticationOutcome {
+    Authenticated,
+    AttemptAcknowledged,
+    Informational,
+    Denied,
+    Rejected,
+    Abandoned,
+    Canceled,
+    NotSupported,
+    ProcessingError,
+    InternalError,
+}
+
+impl AuthenticationOutcome {
+    /// Only a fully authenticated or an attempt-acknowledged result lets the
+    /// payment proceed; everything else fails closed.
+    pub fn permits_authorization(self) -> bool {
+        matches!(self, Self::Authenticated | Self::AttemptAcknowledged)
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Authenticated => "authenticated",
+            Self::AttemptAcknowledged => "attempt_acknowledged",
+            Self::Informational => "informational",
+            Self::Denied => "denied",
+            Self::Rejected => "rejected",
+            Self::Abandoned => "abandoned",
+            Self::Canceled => "canceled",
+            Self::NotSupported => "not_supported",
+            Self::ProcessingError => "processing_error",
+            Self::InternalError => "internal_error",
+        }
+    }
+}
+
+/// Result of a 3DS2 authentication, handed to the provider to authorize with.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AuthenticationResult {
+    pub outcome: AuthenticationOutcome,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub electronic_commerce_indicator: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub three_ds_cryptogram: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transaction_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -287,6 +390,8 @@ pub enum PaymentState {
     Refunded,
     Reconciled,
     Failed,
+    /// Nothing authorized yet: waiting on 3DS2 authentication.
+    AuthenticationPending,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -53,7 +53,10 @@ tags:
   - name: geo
     description: Whether a sale is allowed where the buyer is. Base URL `GEO_BASE_URL`.
   - name: payment
-    description: Authorize, capture, void, refund and state. Base URL `PAYMENT_BASE_URL`.
+    description: |
+      Authorize, capture, void, refund and state, plus optional 3DS2 step-up.
+      Base URL `PAYMENT_BASE_URL`. The `/authentication` endpoints are only
+      called when `PAYMENT_AUTHENTICATION_ENABLED=true`.
   - name: receipt
     description: Receipt generation after checkout. Base URL `RECEIPT_BASE_URL`.
   - name: fulfillment
@@ -268,6 +271,16 @@ paths:
         the first result, not authorize twice. For Machine Payments Protocol
         payments the orchestrator adds `X-Payment-Method: mpp` and, when known,
         `X-Mpp-Method` and `X-Mpp-Intent`.
+
+        **3DS2 step-up (optional).** When the issuer wants the buyer
+        authenticated first, answer `authorized: false` with an
+        `authentication_required` object. The checkout pauses; agents are shown
+        your hosted device data collection or challenge page. The orchestrator
+        then reads `GET /authentication/{authentication_id}` (or receives the
+        result from an ACP agent) and calls
+        `POST /authentication/{authentication_id}/authorize`. Only send
+        `authentication_required` when the deployment sets
+        `PAYMENT_AUTHENTICATION_ENABLED=true`; otherwise it is treated as a decline.
       parameters:
         - $ref: "#/components/parameters/IdempotencyKey"
         - name: X-Payment-Method
@@ -287,6 +300,92 @@ paths:
         content:
           application/json:
             schema: { $ref: "#/components/schemas/CheckoutRequest" }
+      responses:
+        "200":
+          description: The authorization outcome.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [authorized, reference]
+                properties:
+                  authorized: { type: boolean }
+                  reference:
+                    type: string
+                    description: Your payment reference, used for capture, void and refund.
+                  authentication_required:
+                    $ref: "#/components/schemas/PaymentAuthentication"
+                    description: |
+                      Optional. Present, with `authorized: false`, when 3DS2
+                      authentication must happen before you will authorize.
+              example: { authorized: true, reference: pay_ref_1 }
+
+  /authentication/{authentication_id}:
+    get:
+      tags: [payment]
+      operationId: getAuthentication
+      summary: Report where a 3DS2 authentication stands
+      description: |
+        Optional (3DS2). Called while a checkout is paused, typically each time
+        an agent re-reads the checkout after the buyer finished your challenge
+        page. Answer `pending` until the authentication has a final outcome.
+      parameters:
+        - name: authentication_id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        "200":
+          description: The authentication status.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status]
+                properties:
+                  status:
+                    type: string
+                    enum: [pending, completed]
+                  result:
+                    $ref: "#/components/schemas/AuthenticationResult"
+                    description: Required when `status` is `completed`.
+              example:
+                status: completed
+                result:
+                  outcome: authenticated
+                  electronic_commerce_indicator: "05"
+                  three_ds_cryptogram: AAABBBCCC
+                  transaction_id: ds_txn_1
+                  version: 2.2.0
+
+  /authentication/{authentication_id}/authorize:
+    post:
+      tags: [payment]
+      operationId: authorizeAuthenticated
+      summary: Authorize a checkout with a finished 3DS2 authentication
+      description: |
+        Optional (3DS2). `Idempotency-Key` is the checkout's key with
+        `:authenticated` appended, so it never collides with the key that
+        `/authorize` answered with the step-up. The orchestrator only calls this
+        for outcomes `authenticated` and `attempt_acknowledged`; any other
+        outcome fails the checkout without authorizing.
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+        - name: authentication_id
+          in: path
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [checkout, result]
+              properties:
+                checkout: { $ref: "#/components/schemas/CheckoutRequest" }
+                result: { $ref: "#/components/schemas/AuthenticationResult" }
       responses:
         "200":
           description: The authorization outcome.
@@ -807,6 +906,75 @@ components:
           type: string
           enum: [Authorized, Captured, Voided, RefundPending, Refunded, Reconciled, Failed]
         order_id: { $ref: "#/components/schemas/NullableString" }
+
+    PaymentAuthentication:
+      type: object
+      additionalProperties: false
+      required: [authentication_id]
+      description: |
+        A 3DS2 step-up. Send at least one of `device_data_collection_url` and
+        `challenge_url`: HTTPS pages you host that run the 3DS Method and the
+        challenge in the buyer's browser. EMV 3DS messages (CReq/CRes, AReq/ARes)
+        never pass through the orchestrator. `acquirer_details` and
+        `directory_server` are required for ACP agents, which run delegated
+        authentication themselves.
+      properties:
+        authentication_id:
+          type: string
+          description: Your id for this authentication, used in the `/authentication` paths.
+        device_data_collection_url: { type: string, format: uri }
+        challenge_url: { type: string, format: uri }
+        acquirer_details: { $ref: "#/components/schemas/AcquirerDetails" }
+        directory_server:
+          type: string
+          enum: [visa, mastercard, american_express]
+
+    AcquirerDetails:
+      type: object
+      additionalProperties: false
+      required: [acquirer_bin, acquirer_country, acquirer_merchant_id, merchant_name]
+      properties:
+        acquirer_bin: { type: string, maxLength: 11 }
+        acquirer_country:
+          type: string
+          description: ISO 3166-1 alpha-2 country code.
+          minLength: 2
+          maxLength: 2
+        acquirer_merchant_id: { type: string, maxLength: 35 }
+        merchant_name: { type: string, maxLength: 40 }
+        requestor_id: { type: string, maxLength: 35 }
+
+    AuthenticationResult:
+      type: object
+      additionalProperties: false
+      required: [outcome]
+      description: Fields other than `outcome` are omitted when unknown.
+      properties:
+        outcome:
+          type: string
+          enum:
+            - authenticated
+            - attempt_acknowledged
+            - informational
+            - denied
+            - rejected
+            - abandoned
+            - canceled
+            - not_supported
+            - processing_error
+            - internal_error
+        electronic_commerce_indicator:
+          type: string
+          description: ECI, for example `05`.
+        three_ds_cryptogram:
+          type: string
+          description: CAVV / AAV.
+        transaction_id:
+          type: string
+          description: Directory server transaction id.
+        version:
+          type: string
+          description: EMV 3DS message version, for example `2.2.0`.
 
     TotalsBreakdown:
       type: object

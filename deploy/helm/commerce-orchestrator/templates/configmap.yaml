@@ -25,6 +25,9 @@ data:
   {{- with .Values.providers.identityLink }}
   IDENTITY_LINK_BASE_URL: {{ . | quote }}
   {{- end }}
+  {{- if .Values.providers.paymentAuthentication }}
+  PAYMENT_AUTHENTICATION_ENABLED: "true"
+  {{- end }}
   {{- with .Values.auth.tenantId }}
   AUTH_TENANT_ID: {{ . | quote }}
   {{- end }}

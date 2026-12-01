@@ -129,6 +129,12 @@ flowchart TD
     I -- no --> R2[Rejected result, stored]
     I -- yes --> J[Authorize payment<br/>Idempotency-Key forwarded]
     J -- declined --> R3[AuthFailed result, stored]
+    J -- 3DS2 required --> P[Pause: AuthenticationRequired<br/>stored under the key]
+    P -. result from provider or agent .-> Q{Authenticated and<br/>cart unchanged?}
+    Q -- no --> R3
+    Q -- yes --> J2[Authorize with the result]
+    J2 -- declined --> R3
+    J2 -- authorized --> K
     J -- authorized --> K[Commit, capture payment]
     K --> L[Create order]
     L --> M[Generate receipt]
@@ -137,6 +143,31 @@ flowchart TD
 ```
 
 The checkout state machine (`next_checkout_state`) walks `Received → Validated → Priced → Taxed → GeoChecked → PaymentAuthorized → Committed → ReceiptGenerated → Completed`, with the terminal failures `Rejected`, `AuthFailed`, `CommitFailed` and `TimedOut`. Each terminal state maps to the `status` of the `TransactionResult`.
+
+```mermaid
+stateDiagram-v2
+    [*] --> Received
+    Received --> Validated
+    Validated --> Priced
+    Priced --> Taxed
+    Taxed --> GeoChecked
+    GeoChecked --> PaymentAuthorized: authorized
+    GeoChecked --> AuthenticationPending: provider asks for 3DS2
+    AuthenticationPending --> PaymentAuthorized: authenticated, then authorized
+    AuthenticationPending --> AuthFailed: denied, declined or cart changed
+    AuthenticationPending --> TimedOut: not finished in time
+    GeoChecked --> AuthFailed: declined
+    PaymentAuthorized --> Committed
+    PaymentAuthorized --> CommitFailed
+    Committed --> ReceiptGenerated
+    ReceiptGenerated --> Completed
+    Received --> Rejected
+    Validated --> Rejected
+    Priced --> Rejected
+    Completed --> [*]
+```
+
+`AuthenticationPending` is the one state a checkout can stop in without finishing: the payment provider asked for 3DS2 step-up (see [conformance: payment authentication](standards/conformance-matrix.md#payment-authentication-3ds2)). Its status is `AuthenticationRequired`, and the checkout's request and pause are kept in the `checkout_authentication` store (and the cart's event stream) until the result arrives. Reading the checkout asks the provider for the result; an ACP agent can also submit it. Either way the checkout resumes once, from the stored request.
 
 Three checks guard the money:
 
@@ -150,6 +181,7 @@ Checkout is keyed on `(tenant_id, merchant_id, idempotency_key)`.
 
 - The first request claims the key and marks it in flight. A concurrent duplicate gets a conflict instead of a second charge.
 - When the checkout reaches a result (completed, rejected or declined), the result is stored under the key. Replays return that stored result without calling any backend.
+- A checkout paused for 3DS2 stores the pause under the key, so a replay returns the same pending step-up. When it resumes, the final result replaces the pause under the same key. The resume itself is claimed under `<key>#authentication`, so two replicas reading the checkout at once cannot both place the order.
 - If checkout fails before anything was charged (validation, version conflict, geo block, amount mismatch), the key is released, so the caller can fix the request and retry with the same key.
 - The key is forwarded to your payment provider as the `Idempotency-Key` header on authorize, capture, void and refund, so a retry inside the orchestrator cannot double-charge either.
 

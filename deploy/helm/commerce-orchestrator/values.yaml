@@ -63,6 +63,9 @@ providers:
   fulfillment: ""
   paymentDelegation: ""
   identityLink: ""
+  # Set true only when the payment service implements the 3DS2 step-up
+  # endpoints (docs/providers/openapi.yaml). Off, 3DS2 is not advertised.
+  paymentAuthentication: false
 
 # Sensitive values. Either name an existing Secret holding the keys below, or
 # set the values here and the chart creates the Secret.

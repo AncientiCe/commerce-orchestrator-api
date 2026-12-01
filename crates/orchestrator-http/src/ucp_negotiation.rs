@@ -162,8 +162,12 @@ impl Negotiated {
     }
 
     /// Keep only negotiated capabilities in a response's `ucp.capabilities`,
-    /// each at its negotiated version.
+    /// each at its negotiated version. Payment Authentication actions are
+    /// withheld unless that extension was negotiated.
     pub fn restrict(&self, body: &mut Value) {
+        if !self.includes(crate::dto::UCP_PAYMENT_AUTHENTICATION_EXTENSION) {
+            withhold_payment_actions(body);
+        }
         let Some(capabilities) = body
             .get_mut("ucp")
             .and_then(|ucp| ucp.get_mut("capabilities"))
@@ -180,6 +184,56 @@ impl Negotiated {
             }
         }
     }
+}
+
+/// A business must not emit Payment Authentication actions unless the
+/// platform negotiated `dev.ucp.common.payment.authentication`. Without it a
+/// checkout paused for 3DS2 cannot be finished by this platform, so it is shown
+/// at its cart status with a recoverable `payment_failed` error instead: the
+/// platform can complete again with another instrument.
+pub fn withhold_payment_actions(body: &mut Value) {
+    let Some(checkout) = body.as_object_mut() else {
+        return;
+    };
+    let carries_payment_actions = checkout
+        .get("actions")
+        .and_then(Value::as_object)
+        .is_some_and(|actions| {
+            actions
+                .keys()
+                .any(|kind| kind.starts_with("dev.ucp.common.payment."))
+        });
+    if !carries_payment_actions {
+        return;
+    }
+    checkout.remove("actions");
+    checkout.remove("payment");
+    if checkout.get("status").and_then(Value::as_str) == Some("complete_in_progress") {
+        checkout.insert(
+            "status".to_string(),
+            Value::String("ready_for_complete".to_string()),
+        );
+    }
+    if let Some(capabilities) = checkout
+        .get_mut("ucp")
+        .and_then(|ucp| ucp.get_mut("capabilities"))
+        .and_then(Value::as_object_mut)
+    {
+        capabilities.remove(crate::dto::UCP_PAYMENT_AUTHENTICATION_EXTENSION);
+    }
+    let message = serde_json::json!({
+        "type": "error",
+        "code": "payment_failed",
+        "content": "The payment needs 3DS2 authentication, which requires the dev.ucp.common.payment.authentication extension; use another payment instrument",
+        "severity": "recoverable",
+    });
+    match checkout.get_mut("messages").and_then(Value::as_array_mut) {
+        Some(messages) => messages.push(message),
+        None => {
+            checkout.insert("messages".to_string(), Value::Array(vec![message]));
+        }
+    }
+    orchestrator_observability::incr("ucp_negotiation_payment_actions_withheld_total");
 }
 
 /// The UCP-native error response for `capabilities_incompatible`: the
@@ -716,12 +770,14 @@ pub async fn negotiate_rest(
     };
     let response = next.run(Request::from_parts(parts, body)).await;
     match negotiated {
-        Some(negotiated) => restrict_response(&negotiated, response).await,
-        None => response,
+        Some(negotiated) => rewrite_response(response, |body| negotiated.restrict(body)).await,
+        // Negotiation is on but did not yield capabilities (a lenient
+        // fallback): nothing negotiated the payment extension either.
+        None => rewrite_response(response, withhold_payment_actions).await,
     }
 }
 
-async fn restrict_response(negotiated: &Negotiated, response: Response) -> Response {
+async fn rewrite_response(response: Response, rewrite: impl FnOnce(&mut Value)) -> Response {
     let is_json = response
         .headers()
         .get(axum::http::header::CONTENT_TYPE)
@@ -737,7 +793,7 @@ async fn restrict_response(negotiated: &Negotiated, response: Response) -> Respo
     let Ok(mut value) = serde_json::from_slice::<Value>(&bytes) else {
         return Response::from_parts(parts, Body::from(bytes));
     };
-    negotiated.restrict(&mut value);
+    rewrite(&mut value);
     let bytes = serde_json::to_vec(&value).unwrap_or_else(|_| bytes.to_vec());
     parts.headers.remove(axum::http::header::CONTENT_LENGTH);
     Response::from_parts(parts, Body::from(bytes))

@@ -38,6 +38,7 @@ fn minimal_cart() -> CartProjection {
         adjustment_codes: Vec::new(),
         discounts: Vec::new(),
         discount_minor: 0,
+        order_id: None,
         merchant_id: "m1".to_string(),
         tenant_id: Some("tenant_1".to_string()),
     }
@@ -274,6 +275,7 @@ async fn receipt_generate_returns_content() {
         audit_trail_id: None,
         payment_state: PaymentState::Captured,
         order_id: Some("ord-1".to_string()),
+        authentication: None,
     };
     let payload = adapter.generate(&cart, &result).await.unwrap();
     assert!(payload.content.contains("Receipt #123"));

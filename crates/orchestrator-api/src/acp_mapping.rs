@@ -147,6 +147,9 @@ pub struct AcpDiscoveryExtension {
 pub struct AcpDiscoveryCapabilities {
     pub services: Vec<String>,
     pub extensions: Vec<AcpDiscoveryExtension>,
+    /// Interventions the seller can run, e.g. `3ds`. Omitted when none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub intervention_types: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -184,7 +187,25 @@ pub fn build_acp_discovery_document(
         capabilities: AcpDiscoveryCapabilities {
             services,
             extensions: vec![],
+            intervention_types: vec![],
         },
+    }
+}
+
+impl AcpDiscoveryDocument {
+    /// Advertise the `3ds` intervention, for a payment provider that can run
+    /// 3DS2 step-up and so honour delegate authentication results.
+    pub fn with_three_ds(mut self, supported: bool) -> Self {
+        if supported
+            && !self
+                .capabilities
+                .intervention_types
+                .iter()
+                .any(|t| t == "3ds")
+        {
+            self.capabilities.intervention_types.push("3ds".to_string());
+        }
+        self
     }
 }
 

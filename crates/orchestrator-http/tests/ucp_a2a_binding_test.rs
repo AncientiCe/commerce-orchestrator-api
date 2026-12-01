@@ -580,3 +580,53 @@ async fn ucp_actions_are_counted_timed_and_errors_labelled_by_kind() {
         r#"orchestrator_operation_latency_seconds_count{operation="a2a_ucp_add_to_checkout",status="success"}"#
     ));
 }
+
+fn complete_parts_with(token: &str) -> Vec<Value> {
+    vec![
+        data_part(json!({ "action": "complete_checkout" })),
+        data_part(json!({
+            "a2a.ucp.checkout.payment": {
+                "id": "instr_3ds",
+                "handler_id": "card",
+                "type": "card",
+                "credential": { "type": "token", "token": token }
+            }
+        })),
+    ]
+}
+
+#[tokio::test]
+async fn a_3ds_step_up_is_a_payment_authentication_action_over_a2a() {
+    let server = server();
+    let (context_id, _) = send(&server, None, &new_id(), add_to_checkout("SKU-1", 1)).await;
+    let (_, paused) = send(
+        &server,
+        Some(&context_id),
+        &new_id(),
+        complete_parts_with("tok_3ds_challenge"),
+    )
+    .await;
+    assert_valid(
+        "common/payment_authentication.json#/$defs/dev.ucp.shopping.checkout",
+        &paused,
+    );
+    assert_eq!(paused["status"], "complete_in_progress");
+    let action = &paused["actions"]["dev.ucp.common.payment.three_ds_challenge"][0];
+    assert_eq!(action["config"]["payment_instrument_id"], "instr_3ds");
+
+    // After action.done the platform reads the checkout again.
+    let (_, finished) = send(
+        &server,
+        Some(&context_id),
+        &new_id(),
+        action_parts("get_checkout"),
+    )
+    .await;
+    assert_eq!(finished["status"], "completed");
+    assert!(finished["order"]["id"].is_string());
+    assert!(finished.get("actions").is_none());
+}
+
+fn action_parts(name: &str) -> Vec<Value> {
+    action(name)
+}

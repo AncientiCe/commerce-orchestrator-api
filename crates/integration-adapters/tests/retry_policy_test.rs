@@ -47,6 +47,7 @@ fn minimal_cart() -> CartProjection {
         adjustment_codes: Vec::new(),
         discounts: Vec::new(),
         discount_minor: 0,
+        order_id: None,
         merchant_id: "m1".to_string(),
         tenant_id: Some("tenant_1".to_string()),
     }

@@ -55,7 +55,6 @@ These are part of the current UCP release and are **not** advertised in discover
 
 | Capability | Status | Notes |
 |-------------|--------|-------|
-| `actions[]` primitive, 3DS2 device-data / challenge | not_supported_yet | Requires payment-provider participation |
 | `$requestConstraints`, PAN / network-token credential split | not_supported_yet | Checkout uses the orchestrator-native `payment_intent` |
 | Split payments, payment terms (`dev.ucp.common.payment.*`) | not_supported_yet | Single instrument per checkout |
 | `dev.ucp.common.payment.ap2_mandates` | not_supported_yet | AP2 mandates are verified via `payment_intent.ap2_consent_proof`, not the UCP extension. Over UCP's A2A binding a message carrying `ap2.checkout_mandate` is refused (`-32602`) rather than completed without the check, and no `ap2.merchant_authorization` is returned |
@@ -119,6 +118,61 @@ UCP's MCP transport (`services/shopping/mcp.openrpc.json`, vendored in `crates/o
 | Fulfillment wire shape | required | The `fulfillment` object on cart and checkout responses validates against UCP `2026-08-25` `shopping/types/fulfillment.json`: typed `destinations[]` (`shipping_address` / `business_location`), option `description` object and `totals[]` | `ucp_fulfillment_schema_test` suite |
 | Unknown option rejected | required | Selecting an `selected_option_id` not present in the quoted options for the method type returns an error, not a silent no-op | `orchestrator-http` fulfillment tests |
 | Fulfillment metrics | required | Fulfillment selection increments `cart_fulfillment_selection_total` and is recorded under the generic `cart_set_fulfillment` operation counter/latency histogram | `api_integration_test::ucp_cart_fulfillment_quotes_and_selects_shipping_option` (`/metrics` assertions) |
+
+### Payment authentication (3DS2)
+
+3DS2 step-up needs the payment provider: it answers authorize with `authentication_required` and serves the buyer-facing pages (see [providers](../providers/README.md) and `docs/providers/openapi.yaml`). The orchestrator pauses the checkout, shows the step-up to the agent in each protocol's own shape, and resumes when the result is known.
+
+```mermaid
+sequenceDiagram
+    participant A as Agent / platform
+    participant O as Orchestrator
+    participant P as Payment provider
+    A->>O: complete (UCP REST/MCP, ACP)
+    O->>P: POST /authorize
+    P-->>O: authorized=false, authentication_required
+    O-->>A: UCP complete_in_progress + actions / ACP authentication_required
+    Note over A,P: Buyer finishes device data collection or the challenge on the provider's page
+    alt UCP
+        A->>O: Get Checkout (after action.done)
+        O->>P: GET /authentication/{id}
+        P-->>O: completed, result
+    else ACP
+        A->>O: complete with authentication_result
+    end
+    O->>P: POST /authentication/{id}/authorize
+    P-->>O: authorized
+    O-->>A: completed + order
+```
+
+| Capability | Status | Acceptance Criteria | Evidence |
+|-------------|--------|---------------------|----------|
+| Provider contract | optional | `PaymentProvider` gains defaulted `supports_authentication`, `authorize_with_authentication`, `authentication_status`, `authorize_authenticated`; existing providers are unchanged and never step up. The HTTP adapter reads `authentication_required` on `/authorize` and calls `GET /authentication/{id}` and `POST /authentication/{id}/authorize` (key `<checkout key>:authenticated`), only with `PAYMENT_AUTHENTICATION_ENABLED=true` | `payment_authentication_http_test`, `openapi_spec_test` |
+| Paused checkout | required | A step-up stops the checkout in `AuthenticationPending` (`TransactionStatus::AuthenticationRequired`, `PaymentState::AuthenticationPending`), records the request and the pause (event store `PaymentAuthenticationRequired`, `checkout_authentication` store: memory, file, Postgres migration `0013`), keeps the reservation, and answers the idempotency key with the pending step-up | `payment_authentication::a_challenge_pauses_checkout_with_the_step_up_and_no_order`, `payment_authentication::retrying_the_same_key_while_waiting_returns_the_pending_action`, `payment_authentication::a_pending_authentication_survives_a_restart` |
+| Resume | required | The provider's result (read when the checkout is read) or an agent-submitted result resumes the checkout once: authorize, commit, capture, order, receipt; the original key then replays the final outcome. Resumes are claimed in the idempotency store, so replicas cannot place two orders | `payment_authentication::the_provider_result_resumes_checkout_to_an_order`, `payment_authentication::a_submitted_result_resumes_checkout_once` |
+| Fail closed | required | Outcomes other than `authenticated` / `attempt_acknowledged`, an expired pause (15 minutes), a cart changed during authentication, or a step-up from a provider that did not declare 3DS2 support end the checkout unpaid (`AuthFailed` / `TimedOut`) | `payment_authentication::a_denied_authentication_fails_the_checkout`, `an_expired_authentication_times_out`, `a_cart_changed_during_authentication_is_not_charged`, `step_up_from_a_provider_that_does_not_support_it_fails_closed` |
+| UCP `actions` | optional | `dev.ucp.common.payment.authentication` (extends checkout) is advertised only with a 3DS-capable provider. A paused checkout is `complete_in_progress` with `actions["dev.ucp.common.payment.device_data_collection"]` and/or `["dev.ucp.common.payment.three_ds_challenge"]` (`id`, `config.payment_instrument_id`, `config.url`), `payment.instruments[]`, and the extension listed in `ucp.capabilities`, on REST, MCP and A2A (shared `run_ucp_complete_checkout` / `run_ucp_get_checkout`); Get Checkout completes it (`completed` + `order`) or reports `payment_failed`. Responses validate against the vendored `common/payment_authentication.json` | `ucp_payment_authentication_test`, `ucp_a2a_binding_test::a_3ds_step_up_is_a_payment_authentication_action_over_a2a` |
+| Actions follow negotiation | required | With `UCP_PROFILE_NEGOTIATION` `lenient` or `strict`, REST and MCP responses carry the actions only when the platform negotiated `dev.ucp.common.payment.authentication`; otherwise, and on a lenient fallback, the actions, `payment` and the extension are removed and the checkout shows its cart status with a recoverable `payment_failed` message. The A2A binding does not negotiate profiles, so it behaves as `off` | `ucp_negotiation_test::payment_actions_are_sent_when_the_extension_is_negotiated`, `payment_actions_are_withheld_when_the_extension_is_not_negotiated`, `a_lenient_fallback_does_not_send_payment_actions_either` |
+| ACP delegate authentication | optional | Complete Checkout Session (REST and ACP MCP, shared `routes/acp.rs`) returns the `CheckoutSession` with `status: authentication_required`, `authentication_metadata` and a `requires_3ds` message; Retrieve shows the same. Completing again with `authentication_result` resumes it: `completed` with the order, or `402 payment_declined` (Retrieve then shows a `payment_declined` message). A result with nothing pending is `409 authentication_not_pending` | `acp_delegate_authentication_test` |
+| Metrics | required | `payment_authentication_challenges_total`, `payment_authentication_outcome_<outcome>_total` (incl. `expired`), `payment_authentication_unsupported_total`, `payment_authentication_cart_changed_total`, time to authenticate as `orchestrator_operation_latency_seconds{operation="payment_authentication"}`, plus `checkout_outcome` / `checkout_authentication_submit` operations | `payment_authentication::outcomes_and_time_to_authenticate_are_recorded` |
+
+Decisions where the specs leave room (conservative by design):
+
+- **UCP extension negotiation.** UCP says a business must not emit these actions unless the extension is active for the checkout. With negotiation `lenient` or `strict` they are withheld unless negotiated (and on a lenient fallback, which negotiates nothing). With negotiation `off` (the default) and on the A2A binding, which does not negotiate, the extension counts as active whenever it is advertised.
+- **Withheld actions.** A checkout whose platform did not negotiate the extension cannot finish its 3DS2 step-up, so it is shown at its cart status with a recoverable `payment_failed` message rather than `complete_in_progress`; completing again with another instrument starts a new checkout attempt. The paused attempt expires after 15 minutes.
+- **UCP action failures.** The spec defers the status after a failed authentication to its general fallback rules. A failed, denied or expired authentication leaves the checkout at its cart status with a `payment_failed` error (`severity: recoverable`); the platform may complete again with another instrument.
+- **No `continue_url` fallback.** A provider that asks for 3DS2 without declaring support declines the payment rather than handing off with `requires_escalation`.
+- **Instrument id.** Actions point at the instrument id from the complete request (MCP `payment.instruments[0].id`, REST `payment_instrument_id`), echoed under `payment.instruments`; without one, `instrument_1`.
+- **ACP outcomes.** Only `authenticated` and `attempt_acknowledged` authorize; `informational` and every failure outcome decline. `outcome_details` is required for `authenticated`, `attempt_acknowledged` and `informational`, and an ECI must be one of `01`, `02`, `05`, `06`, `07`.
+- **ACP metadata.** `authentication_metadata` is shown only when the provider sent both `acquirer_details` and `directory_server`; `flow_preference` is never set, leaving the flow to the issuer.
+- **Timeout.** A pause expires after 15 minutes (`OrchestratorFacade::with_payment_authentication_ttl`); the inventory reservation is refreshed on resume.
+
+### Final checkouts
+
+| Capability | Status | Acceptance Criteria | Evidence |
+|-------------|--------|---------------------|----------|
+| Terminal status read back | required | A completed checkout reads back `completed` with its `order` (UCP REST, MCP, A2A; ACP REST and MCP); a canceled one `canceled`. The cart records it (`CartStatus::Completed`, `order_id`, `CheckoutCompleted` event) | `checkout_terminal_status_test::a_completed_ucp_checkout_reads_back_completed_on_rest_and_mcp`, `a_completed_acp_session_reads_back_completed_with_its_order`, `a2a_add_to_checkout_after_completion_is_refused` |
+| No changes after the end | required | Updates, adds, cancel and a second complete under a new key are refused for completed and canceled checkouts: UCP REST `409 CHECKOUT_COMPLETED` / `CART_CANCELED`; UCP MCP and A2A an `unrecoverable` business error `checkout_completed` / `cart_canceled`; ACP `409 checkout_session_completed` / `checkout_session_canceled`, cancel after completion `405 session_not_cancelable`. A retry with the original key still replays the outcome | `checkout_terminal_status_test` |
 
 ### Transport: REST
 
@@ -188,7 +242,8 @@ UCP's MCP transport (`services/shopping/mcp.openrpc.json`, vendored in `crates/o
 | Idempotent replay of create/update/cancel | not_supported_yet | `Idempotency-Key` is required and echoed on every mutating route, but only complete replays a stored outcome (`Idempotent-Replayed` is never sent); a retried create makes a new session | conformance review |
 | Feed API | not_supported_yet | Agent-hosted feed push is out of scope for merchant middleware | conformance review |
 | Native Orders enrichment | not_supported_yet | ACP's order-enrichment fields (carrier tracking, fulfillment events pushed back into ACP orders) are not implemented; order data remains orchestrator-native via `/api/v1/orders` and `/api/v1/ucp/orders` | conformance review |
-| Delegate Authentication (3DS2) | not_supported_yet | ACP delegate-authentication flow (step-up/3DS2 challenge delegation during `delegate_payment`) is not implemented; only token-based delegate payment is supported | conformance review |
+| Delegate authentication (3DS2), seller side | optional | See [Payment authentication (3DS2)](#payment-authentication-3ds2): `authentication_required` + `authentication_metadata` + `requires_3ds` on REST and ACP MCP, then complete with `authentication_result`; `intervention_types: ["3ds"]` in `acp.json` only with a 3DS-capable payment provider | `acp_delegate_authentication_test` |
+| Delegate authentication provider API (`/delegate_authentication`) | not_supported_yet | The authentication-provider endpoints (create / authenticate / retrieve an authentication session with raw card data) belong to the agent's authentication provider, typically a PSP; the orchestrator is the seller and does not proxy card numbers | conformance review |
 
 ### Decisions where the specs are silent
 
@@ -286,6 +341,10 @@ Conformance is asserted by the following tests; CI runs them in the "Conformance
 - `cargo test -p orchestrator-http --test ucp_a2a_binding_test` — UCP's A2A checkout binding: envelopes validate against the official `transports/a2a_message.json`, checkouts against `shopping/checkout.json`; idempotency, tenancy, error mapping, discovery, metrics
 - `cargo test -p orchestrator-api --test authz_and_adapters` — authz, AP2 0.2 HNP, A2A version negotiation, AP2 strict mode
 - `cargo test -p orchestrator-http --test mpp_checkout_test` — MPP `402` challenge, credential binding and single use, receipts, problem types
+- `cargo test -p orchestrator-http --test ucp_payment_authentication_test` — UCP Payment Authentication actions validate against the official schema; discovery, resume, failure
+- `cargo test -p orchestrator-http --test acp_delegate_authentication_test` — ACP `authentication_required`, `authentication_result`, `3ds` intervention advertisement
+- `cargo test -p orchestrator-http --test checkout_terminal_status_test` — completed and canceled checkouts read back terminal and refuse changes on UCP REST/MCP/A2A and ACP REST/MCP
+- `cargo test -p orchestrator-api --test payment_authentication` — 3DS2 pause, idempotent retry, resume, fail-closed paths, restart
 - `cargo test -p orchestrator-mcp` — MCP dual-era discover / version errors / legacy initialize
 - `cargo test -p orchestrator-http --test acp_rest_binding_test` — ACP REST checkout sessions and carts against the `2026-04-17` schemas: bodies, errors, idempotency, tenancy, metrics
 - `cargo test -p orchestrator-http --test acp_mcp_binding_test` — ACP's MCP binding: tools match the official OpenRPC, results and errors validate against the ACP `2026-04-17` schemas, idempotency, tenancy, discovery, metrics

@@ -52,7 +52,8 @@ pub async fn well_known_acp(State(state): State<AppState>) -> impl IntoResponse 
     let mut document = build_acp_discovery_document(
         &state.discovery_base_url,
         state.facade.supports_payment_delegation(),
-    );
+    )
+    .with_three_ds(state.facade.supports_payment_authentication());
     // This crate serves ACP's MCP binding (`/api/v1/acp/mcp`) on every deployment.
     document
         .transports

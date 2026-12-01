@@ -61,6 +61,19 @@ The machine-readable version of this section is the OpenAPI 3.1 spec [`providers
 
 - For reconciliation, implement `GET .../state/{transaction_id}`; if you don’t, the orchestrator treats provider state as unknown.
 
+**3DS2 step-up (optional).** Set `PAYMENT_AUTHENTICATION_ENABLED=true` only if your payment service implements these:
+
+| Method | Path | Request (JSON body) | Response (200) |
+|--------|------|----------------------|----------------|
+| `POST` | `{base}/authorize` | Checkout request | Add `"authentication_required": { "authentication_id", "device_data_collection_url"?, "challenge_url"?, "acquirer_details"?, "directory_server"? }` with `"authorized": false` when the issuer wants 3DS2 first |
+| `GET` | `{base}/authentication/{authentication_id}` | — | `{ "status": "pending" }` or `{ "status": "completed", "result": { "outcome", "electronic_commerce_indicator"?, "three_ds_cryptogram"?, "transaction_id"?, "version"? } }` |
+| `POST` | `{base}/authentication/{authentication_id}/authorize` | `{ "checkout": <CheckoutRequest>, "result": <AuthenticationResult> }`, `Idempotency-Key: <checkout key>:authenticated` | `{ "authorized": <boolean>, "reference": "<string>" }` |
+
+- The URLs are pages you host that run the 3DS Method and the challenge in the buyer's browser; EMV 3DS messages never pass through the orchestrator.
+- `acquirer_details` (`acquirer_bin`, `acquirer_country`, `acquirer_merchant_id`, `merchant_name`) and `directory_server` (`visa`, `mastercard`, `american_express`) are what ACP agents need for delegate authentication; without both, ACP sessions show no `authentication_metadata`.
+- `outcome` uses ACP's values (`authenticated`, `attempt_acknowledged`, `denied`, `rejected`, `abandoned`, ...). The orchestrator only calls `/authorize` on the authentication for `authenticated` and `attempt_acknowledged`.
+- Without the flag, an `authentication_required` answer is treated as a decline and 3DS2 is not advertised.
+
 ### Receipt
 
 | Method | Path | Request (JSON body) | Response (200) |
@@ -125,6 +138,7 @@ Configure the server with these (see also [Consumption guide – Config referenc
 | `UCP_AGENT_JWKS` | No | Agent public keys as a JWK Set JSON (`{"keys":[...]}`, Ed25519 or P-256), as agents publish them in their UCP profile. Setting this or `UCP_AGENT_KEYS` makes inbound RFC 9421 signatures **mandatory** on `/api/v1`. | `{"keys":[{"kid":"agent-1","kty":"EC",...}]}` |
 | `UCP_AGENT_KEYS` | No | Ed25519 agent public keys, `kid:base64-public-key` comma-separated. | `agent-1:<public key>` |
 | `PAYMENT_DELEGATION_BASE_URL` | No | PSP delegation service. Without it `POST /api/v1/acp/delegate_payment` returns `501` and the ACP `delegate_payment` service is not advertised. | `http://psp-delegation:8080` |
+| `PAYMENT_AUTHENTICATION_ENABLED` | No | `true` when the payment service implements 3DS2 step-up (`authentication_required` and the `/authentication` endpoints). Off by default: UCP `dev.ucp.common.payment.authentication` and the ACP `3ds` intervention are not advertised, and a step-up answer is a decline. | `true` |
 | `IDENTITY_LINK_BASE_URL` | No | Identity system for agent identity linking. Without it identity linking returns `501` and `dev.ucp.common.identity_linking` is not advertised. | `http://identity:8080` |
 | `EMBEDDED_CHECKOUT_URL` | No | Your hosted embedded checkout page. Handoff links point here with `session`, `expires`, `kid` and `token` query parameters; verify `token` as an Ed25519 signature over `ucp-embedded-checkout:{session}:{expires}` using the JWK named by `kid` in `/.well-known/ucp`. Requires signing keys. | `https://shop.example.com/checkout/embedded` |
 | `MPP_CHALLENGE_SECRET` | No | HMAC key that binds MPP `Payment` challenges. Set, MPP checkouts must answer a `402` challenge and get a `Payment-Receipt`. Unset, they are not challenged. Keep it in the Secret, and use the same value on every replica. | 32+ random bytes |

@@ -19,6 +19,7 @@ Each service has its own base URL, set in the orchestrator's configuration. The 
 | Fulfillment | `FULFILLMENT_BASE_URL` | `POST /fulfillment/quote` | No: built-in rates are used without it |
 | Payment delegation | `PAYMENT_DELEGATION_BASE_URL` | `POST /delegate_payment` | No: ACP delegated payment returns `501` without it |
 | Identity linking | `IDENTITY_LINK_BASE_URL` | `POST /identity/link` | No: UCP identity linking is not advertised without it |
+| 3DS2 step-up (payment) | `PAYMENT_BASE_URL` + `PAYMENT_AUTHENTICATION_ENABLED=true` | `authentication_required` on `POST /authorize`, `GET /authentication/{id}`, `POST /authentication/{id}/authorize` | No: without it 3DS2 is not advertised and a step-up answer is a decline |
 
 ```mermaid
 sequenceDiagram

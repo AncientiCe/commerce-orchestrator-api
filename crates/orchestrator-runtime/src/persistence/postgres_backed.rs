@@ -12,6 +12,7 @@ use sqlx_postgres::{PgPoolOptions, Postgres};
 use std::cmp::Reverse;
 use std::time::Duration;
 
+use crate::authentication::{CheckoutAuthenticationRecord, CheckoutAuthenticationStore};
 use crate::commit::CommitRecord;
 use crate::effects::OutboxMessage;
 use crate::events::CartStreamEvent;
@@ -35,6 +36,7 @@ pub struct PostgresStores {
     payment_state_store: std::sync::Arc<dyn PaymentStateStore>,
     mandate_dedupe_store: std::sync::Arc<dyn MandateDedupeStore>,
     webhook_store: std::sync::Arc<dyn WebhookStore>,
+    authentication_store: std::sync::Arc<dyn CheckoutAuthenticationStore>,
 }
 
 impl PostgresStores {
@@ -71,6 +73,9 @@ impl PostgresStores {
     pub fn webhook_store(&self) -> std::sync::Arc<dyn WebhookStore> {
         std::sync::Arc::clone(&self.webhook_store)
     }
+    pub fn authentication_store(&self) -> std::sync::Arc<dyn CheckoutAuthenticationStore> {
+        std::sync::Arc::clone(&self.authentication_store)
+    }
 }
 
 /// Open or create PostgreSQL-backed stores.
@@ -103,7 +108,9 @@ pub async fn open_postgres_stores(database_url: &str) -> Result<PostgresStores, 
     let mandate_dedupe_store: std::sync::Arc<dyn MandateDedupeStore> =
         std::sync::Arc::new(PostgresMandateDedupeStore::new(pool.clone()));
     let webhook_store: std::sync::Arc<dyn WebhookStore> =
-        std::sync::Arc::new(PostgresWebhookStore::new(pool));
+        std::sync::Arc::new(PostgresWebhookStore::new(pool.clone()));
+    let authentication_store: std::sync::Arc<dyn CheckoutAuthenticationStore> =
+        std::sync::Arc::new(PostgresCheckoutAuthenticationStore { pool });
 
     Ok(PostgresStores {
         event_store,
@@ -117,6 +124,7 @@ pub async fn open_postgres_stores(database_url: &str) -> Result<PostgresStores, 
         payment_state_store,
         mandate_dedupe_store,
         webhook_store,
+        authentication_store,
     })
 }
 
@@ -126,7 +134,7 @@ pub async fn open_postgres_stores(database_url: &str) -> Result<PostgresStores, 
 const ADVISORY_LOCK_SQL: &str = "SELECT pg_advisory_xact_lock(4_113_2026)";
 
 /// Statements applied at startup, in order, beginning with the advisory lock.
-fn migration_plan() -> [&'static str; 13] {
+fn migration_plan() -> [&'static str; 14] {
     [
         ADVISORY_LOCK_SQL,
         include_str!("../../migrations/0001_events.sql"),
@@ -141,6 +149,7 @@ fn migration_plan() -> [&'static str; 13] {
         include_str!("../../migrations/0010_mandate_dedupe.sql"),
         include_str!("../../migrations/0011_webhooks.sql"),
         include_str!("../../migrations/0012_outbox_lease.sql"),
+        include_str!("../../migrations/0013_checkout_authentication.sql"),
     ]
 }
 
@@ -828,6 +837,37 @@ impl OrderStore for PostgresOrderStore {
         record.status = status;
         self.put(record.clone()).await?;
         Ok(Some(record))
+    }
+}
+
+#[derive(Clone)]
+struct PostgresCheckoutAuthenticationStore {
+    pool: Pool<Postgres>,
+}
+
+#[async_trait]
+impl CheckoutAuthenticationStore for PostgresCheckoutAuthenticationStore {
+    async fn put(&self, record: CheckoutAuthenticationRecord) -> Result<(), StoreError> {
+        let value = serde_json::to_value(&record).map_err(store_other)?;
+        query(
+            "INSERT INTO checkout_authentication (cart_id, record) VALUES ($1, $2)
+             ON CONFLICT (cart_id) DO UPDATE SET record = EXCLUDED.record",
+        )
+        .bind(cart_id_key(&record.request.cart_id))
+        .bind(value)
+        .execute(&self.pool)
+        .await
+        .map_err(store_other)?;
+        Ok(())
+    }
+
+    async fn get(&self, cart_id: &CartId) -> Option<CheckoutAuthenticationRecord> {
+        let row = query("SELECT record FROM checkout_authentication WHERE cart_id = $1")
+            .bind(cart_id_key(cart_id))
+            .fetch_optional(&self.pool)
+            .await
+            .ok()??;
+        serde_json::from_value(row.get("record")).ok()
     }
 }
 
