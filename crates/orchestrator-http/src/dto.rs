@@ -636,6 +636,9 @@ pub struct CatalogItemDto {
     pub id: String,
     pub title: String,
     pub price_minor: i64,
+    /// Category values (UCP `categories[].value`); omitted when there are none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub categories: Vec<String>,
 }
 
 impl From<provider_contracts::CatalogItem> for CatalogItemDto {
@@ -644,6 +647,7 @@ impl From<provider_contracts::CatalogItem> for CatalogItemDto {
             id: item.id,
             title: item.title,
             price_minor: item.price_minor,
+            categories: item.categories,
         }
     }
 }
@@ -1388,6 +1392,51 @@ impl From<FulfillmentState> for UcpFulfillmentDto {
 pub struct UcpCatalogSearchRequestDto {
     #[serde(default)]
     pub query: Option<String>,
+    #[serde(default)]
+    pub filters: UcpSearchFiltersDto,
+    #[serde(default)]
+    pub pagination: UcpPaginationRequestDto,
+}
+
+/// UCP `search_filters.json`: every filter given must hold; `categories`
+/// match when the item is in any one of them.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, ToSchema)]
+pub struct UcpSearchFiltersDto {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub categories: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub price: Option<UcpPriceFilterDto>,
+}
+
+/// UCP `price_filter.json`: bounds in minor units, both inclusive.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, ToSchema)]
+pub struct UcpPriceFilterDto {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max: Option<i64>,
+}
+
+/// UCP `pagination.json#/$defs/request`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, ToSchema)]
+pub struct UcpPaginationRequestDto {
+    /// Opaque cursor from the previous page's `pagination.cursor`.
+    #[serde(default)]
+    pub cursor: Option<String>,
+    /// Page size; 10 when omitted, at most 100.
+    #[serde(default)]
+    pub limit: Option<i64>,
+}
+
+/// UCP `pagination.json#/$defs/response`.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct UcpPaginationResponseDto {
+    /// Cursor for the next page; present exactly when `has_next_page`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cursor: Option<String>,
+    pub has_next_page: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub total_count: Option<usize>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
@@ -1404,6 +1453,9 @@ pub struct UcpCatalogProductRequestDto {
 pub struct UcpCatalogProductsResponseDto {
     pub ucp: UcpEnvelopeDto,
     pub products: Vec<CatalogItemDto>,
+    /// Where this page of a search stands; absent on lookups.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pagination: Option<UcpPaginationResponseDto>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub messages: Vec<UcpMessageDto>,
 }

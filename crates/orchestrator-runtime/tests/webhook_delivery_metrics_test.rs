@@ -29,6 +29,7 @@ fn providers() -> ProviderSet {
         id: "item_1".to_string(),
         title: "Item".to_string(),
         price_minor: 1000,
+        categories: Vec::new(),
     });
     ProviderSet {
         catalog,

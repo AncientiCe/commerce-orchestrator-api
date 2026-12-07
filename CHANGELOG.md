@@ -13,7 +13,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **UCP catalog search filters and pagination.** `POST /api/v1/ucp/catalog/search` and the `search_catalog` MCP tool now apply `filters.categories` (any listed category) and `filters.price` (`min`/`max`, inclusive), and return one page at a time: `pagination.limit` (default 10, at most 100), `has_next_page`, `total_count` and an opaque `cursor` for the next page, bound to the query and filters. A bad `limit` or cursor is `400 INVALID_LIMIT` / `INVALID_CURSOR` on REST and `-32602` over MCP. Products show their categories. New counters: `ucp_catalog_search_filtered_total`, `ucp_catalog_search_next_page_total`, `ucp_catalog_search_invalid_cursor_total`, `ucp_catalog_search_invalid_limit_total`.
+- **Catalog items can carry `categories`.** The field is optional in the catalog provider contract (`CatalogItem.categories`) and in the provider API's item JSON, so existing catalog services keep working.
 - **ACP REST idempotent replay.** Create, update, complete and cancel of checkout sessions and carts now run once per `Idempotency-Key`, scoped to the caller's tenant and the operation. A retry with the same request gets the stored response with `Idempotent-Replayed: true`; the same key with another request is `422 idempotency_conflict`; a retry while the first is still running is `409 idempotency_in_flight` with `Retry-After`. Failed requests do not spend their key. Responses are kept 24 hours in memory, in `PERSISTENCE_PATH` (`response_replay.json`) or in Postgres, so replicas share them. New counters: `acp_rest_idempotent_replay_total`, `acp_rest_idempotency_conflict_total`, `acp_rest_idempotency_in_flight_total`.
+
+### Changed
+
+- **UCP catalog search returns 10 products per page by default** instead of every match, as UCP requires a default page size. Send `pagination.limit` (up to 100) and follow `pagination.cursor` to read further.
 
 ### Fixed
 

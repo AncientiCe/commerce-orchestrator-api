@@ -27,6 +27,7 @@ fn server() -> TestServer {
             id: id.to_string(),
             title: format!("Product {id}"),
             price_minor: 1000,
+            categories: Vec::new(),
         });
     }
     let facade = orchestrator_api::OrchestratorFacade::new(

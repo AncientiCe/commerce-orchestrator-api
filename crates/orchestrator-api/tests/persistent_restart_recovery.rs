@@ -19,6 +19,7 @@ fn build_providers_and_policy() -> (Arc<MockCatalogProvider>, PolicyEngine) {
         id: "item_1".to_string(),
         title: "Sample Product".to_string(),
         price_minor: 1_000,
+        categories: Vec::new(),
     });
     (Arc::new(catalog), PolicyEngine::default())
 }

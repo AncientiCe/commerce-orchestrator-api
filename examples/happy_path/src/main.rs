@@ -25,6 +25,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         id: "item_1".to_string(),
         title: "Sample Product".to_string(),
         price_minor: 1000,
+        categories: Vec::new(),
     });
 
     let pricing = Arc::new(MockPricingProvider);

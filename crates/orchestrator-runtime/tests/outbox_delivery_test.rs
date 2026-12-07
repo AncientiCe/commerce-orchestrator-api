@@ -23,6 +23,7 @@ fn mock_providers() -> (ProviderSet, Arc<MockCatalogProvider>) {
         id: "item_1".to_string(),
         title: "Item".to_string(),
         price_minor: 1000,
+        categories: Vec::new(),
     });
     let providers = ProviderSet {
         catalog: catalog.clone(),

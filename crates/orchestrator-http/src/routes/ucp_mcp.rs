@@ -709,32 +709,64 @@ fn ucp_product(
     if let Some(input) = input {
         variant["inputs"] = json!([{ "id": input, "match": "exact" }]);
     }
-    json!({
+    let mut product = json!({
         "id": item.id,
         "title": item.title,
         "description": { "plain": item.title },
         "price_range": { "min": price, "max": price },
         "variants": [variant],
-    })
+    });
+    if !item.categories.is_empty() {
+        product["categories"] = item
+            .categories
+            .iter()
+            .map(|value| json!({ "value": value }))
+            .collect();
+    }
+    product
 }
 
 fn catalog_envelope(capability: &str) -> Value {
     to_value(UcpEnvelopeDto::for_capabilities(&[capability]))
 }
 
-/// UCP `search_catalog`: free-text search through the catalog provider.
-/// Filters and pagination are not applied; every match is returned.
+/// The `filters` or `pagination` of a `search_catalog` request, or invalid
+/// params naming the field that does not fit the UCP schema.
+fn search_part<T: serde::de::DeserializeOwned + Default>(
+    catalog: &Value,
+    field: &str,
+) -> Result<T, Failure> {
+    match catalog.get(field) {
+        None | Some(Value::Null) => Ok(T::default()),
+        Some(value) => serde_json::from_value(value.clone())
+            .map_err(|e| Failure::InvalidParams(format!("catalog.{field}: {e}"))),
+    }
+}
+
+/// UCP `search_catalog`: free-text search through the catalog provider, then
+/// `filters` and one page of `pagination` (see [`crate::catalog_page`]).
 async fn search_catalog(state: &AppState, catalog: &Value) -> Result<Value, Failure> {
     let currency = catalog_currency(state, catalog)?;
+    let filters: crate::dto::UcpSearchFiltersDto = search_part(catalog, "filters")?;
+    let pagination: crate::dto::UcpPaginationRequestDto = search_part(catalog, "pagination")?;
+    let query = catalog["query"].as_str();
     let items = state
         .facade
-        .search_catalog_items(catalog["query"].as_str())
+        .search_catalog_items(query)
         .await
         .map_err(ApiError::from)?;
+    let page = crate::catalog_page::catalog_page(items, query, &filters, &pagination).map_err(
+        |error| {
+            crate::catalog_page::record_page_error(&error);
+            Failure::InvalidParams(error.message().to_string())
+        },
+    )?;
+    crate::catalog_page::record_page(&filters, &page);
     orchestrator_observability::incr("ucp_catalog_search_total");
     Ok(json!({
         "ucp": catalog_envelope("dev.ucp.shopping.catalog.search"),
-        "products": items.iter().map(|item| ucp_product(item, &currency, None)).collect::<Vec<_>>(),
+        "products": page.items.iter().map(|item| ucp_product(item, &currency, None)).collect::<Vec<_>>(),
+        "pagination": page.pagination,
     }))
 }
 

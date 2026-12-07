@@ -298,6 +298,7 @@ async fn a_full_checkout_runs_on_the_postgres_backend() {
         id: "item_1".to_string(),
         title: "Item".to_string(),
         price_minor: 1000,
+        categories: Vec::new(),
     });
     let providers = ProviderSet {
         catalog,

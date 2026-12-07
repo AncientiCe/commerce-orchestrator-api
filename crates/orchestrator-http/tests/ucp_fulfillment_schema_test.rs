@@ -18,6 +18,7 @@ fn server() -> TestServer {
         id: "SKU-1".to_string(),
         title: "Test Product".to_string(),
         price_minor: 1000,
+        categories: Vec::new(),
     });
     let facade = orchestrator_api::OrchestratorFacade::new(
         Arc::new(catalog),

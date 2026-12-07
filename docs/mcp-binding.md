@@ -352,7 +352,7 @@ sequenceDiagram
 | `update_cart` | `meta`, `id`, `cart` | Cart |
 | `cancel_cart` | `meta` with `idempotency-key`, `id` | Cart with `status: canceled` |
 | `get_order` | `meta`, `id` | Order |
-| `search_catalog` | `meta`, `catalog` (`query`, optional `context.currency`) | Search response: `products[]` |
+| `search_catalog` | `meta`, `catalog` (`query`, optional `context.currency`, `filters`, `pagination`) | Search response: `products[]` and `pagination` (10 per page by default, at most 100; see [catalog search filters and pages](consumption-guide.md#catalog-search-filters-and-pages)) |
 | `lookup_catalog` | `meta`, `catalog` (`ids[]`, optional `context.currency`) | Lookup response: `products[]`, each variant with `inputs[]`; ids that match nothing are `not_found` warnings in `messages[]` |
 | `get_product` | `meta`, `catalog` (`id`, optional `context.currency`) | `product`, or a `not_found` error response |
 

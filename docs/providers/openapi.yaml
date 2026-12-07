@@ -120,7 +120,10 @@ paths:
       tags: [catalog]
       operationId: searchItems
       summary: Search the catalog
-      description: "`query` is omitted when the caller asked for everything."
+      description: >-
+        `query` is omitted when the caller asked for everything. Return every
+        match, in the same order for the same query: the orchestrator applies
+        UCP filters and pages over this list.
       requestBody:
         required: true
         content:
@@ -706,6 +709,12 @@ components:
         id: { type: string }
         title: { type: string }
         price_minor: { $ref: "#/components/schemas/Minor" }
+        categories:
+          type: array
+          description: >-
+            Optional. Category values the item belongs to, matched exactly by the
+            `filters.categories` of a UCP catalog search.
+          items: { type: string }
 
     CatalogItemsResponse:
       type: object

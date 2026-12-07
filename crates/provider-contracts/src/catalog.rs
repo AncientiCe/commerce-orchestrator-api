@@ -14,6 +14,11 @@ pub struct CatalogItem {
     pub id: String,
     pub title: String,
     pub price_minor: i64,
+    /// Category values the item belongs to (UCP `categories[].value`), matched
+    /// by the `filters.categories` of a catalog search. Empty when the catalog
+    /// does not categorise its items.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub categories: Vec<String>,
 }
 
 /// Lookup product/catalog items by ID or query.

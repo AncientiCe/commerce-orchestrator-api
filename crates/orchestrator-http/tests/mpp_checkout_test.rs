@@ -72,6 +72,7 @@ fn server_with(mpp: Option<MppSettings>) -> (TestServer, Arc<ProofCheckingProvid
         id: "SKU-1".to_string(),
         title: "Test Product".to_string(),
         price_minor: 1000,
+        categories: Vec::new(),
     });
     let payments = Arc::new(ProofCheckingProvider::default());
     let facade = orchestrator_api::OrchestratorFacade::new(

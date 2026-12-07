@@ -88,6 +88,7 @@ fn facade_with_pricing(pricing: Arc<dyn PricingProvider>) -> OrchestratorFacade 
         id: "item_1".to_string(),
         title: "Item".to_string(),
         price_minor: 1000,
+        categories: Vec::new(),
     });
     OrchestratorFacade::new(
         catalog,

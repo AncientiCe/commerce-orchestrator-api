@@ -845,6 +845,7 @@ mod tests {
             id: "item_1".to_string(),
             title: "Test Item".to_string(),
             price_minor: 500,
+            categories: Vec::new(),
         });
         OrchestratorFacade::new(
             Arc::new(catalog),

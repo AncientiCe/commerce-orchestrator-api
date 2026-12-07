@@ -35,6 +35,7 @@ fn facade() -> orchestrator_api::OrchestratorFacade {
             id: id.to_string(),
             title: format!("Product {id}"),
             price_minor: price,
+            categories: Vec::new(),
         });
     }
     orchestrator_api::OrchestratorFacade::new(

@@ -425,17 +425,19 @@ async fn ucp_catalog_search(
     State(state): State<AppState>,
     Json(req): Json<UcpCatalogSearchRequestDto>,
 ) -> Result<Json<UcpCatalogProductsResponseDto>, ApiError> {
-    let products = state
-        .facade
-        .search_catalog_items(req.query.as_deref())
-        .await?
-        .into_iter()
-        .map(CatalogItemDto::from)
-        .collect();
+    let query = req.query.as_deref();
+    let items = state.facade.search_catalog_items(query).await?;
+    let page = crate::catalog_page::catalog_page(items, query, &req.filters, &req.pagination)
+        .map_err(|error| {
+            crate::catalog_page::record_page_error(&error);
+            ApiError::BadRequestWithCode(error.message().to_string(), error.code().to_string())
+        })?;
+    crate::catalog_page::record_page(&req.filters, &page);
     orchestrator_observability::incr("ucp_catalog_search_total");
     Ok(Json(UcpCatalogProductsResponseDto {
         ucp: UcpEnvelopeDto::for_capabilities(&["dev.ucp.shopping.catalog.search"]),
-        products,
+        products: page.items.into_iter().map(CatalogItemDto::from).collect(),
+        pagination: Some(page.pagination),
         messages: Vec::new(),
     }))
 }
@@ -460,6 +462,7 @@ async fn ucp_catalog_lookup(
     Ok(Json(UcpCatalogProductsResponseDto {
         ucp: UcpEnvelopeDto::for_capabilities(&["dev.ucp.shopping.catalog.lookup"]),
         products: found.into_iter().map(CatalogItemDto::from).collect(),
+        pagination: None,
         messages,
     }))
 }

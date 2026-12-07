@@ -257,6 +257,7 @@ async fn ap2_strict_rejects_missing_consent_and_handler() {
         id: "item_1".to_string(),
         title: "Sample".to_string(),
         price_minor: 100,
+        categories: Vec::new(),
     });
     let facade = OrchestratorFacade::new(
         Arc::new(catalog),
@@ -322,6 +323,7 @@ async fn ap2_strict_accepts_structured_consent_proof() {
         id: "item_1".to_string(),
         title: "Sample".to_string(),
         price_minor: 100,
+        categories: Vec::new(),
     });
     let facade = OrchestratorFacade::new(
         Arc::new(catalog),
@@ -389,6 +391,7 @@ async fn ap2_strict_rejects_expired_or_mismatched_consent_proof() {
         id: "item_1".to_string(),
         title: "Sample".to_string(),
         price_minor: 100,
+        categories: Vec::new(),
     });
     let facade = OrchestratorFacade::new(
         Arc::new(catalog),
@@ -478,6 +481,7 @@ async fn ap2_strict_rejects_mandate_replay() {
         id: "item_1".to_string(),
         title: "Sample".to_string(),
         price_minor: 100,
+        categories: Vec::new(),
     });
     let facade = OrchestratorFacade::new(
         Arc::new(catalog),
@@ -591,6 +595,7 @@ async fn authorized_checkout_succeeds_for_matching_tenant() {
         id: "item_1".to_string(),
         title: "Sample".to_string(),
         price_minor: 100,
+        categories: Vec::new(),
     });
     let facade = OrchestratorFacade::new(
         Arc::new(catalog),
@@ -697,6 +702,7 @@ async fn cross_tenant_idempotency_isolation() {
         id: "item_1".to_string(),
         title: "Sample".to_string(),
         price_minor: 100,
+        categories: Vec::new(),
     });
     let facade = OrchestratorFacade::new(
         Arc::new(catalog),
@@ -827,6 +833,7 @@ async fn execute_checkout_rejects_stale_cart_version() {
         id: "item_1".to_string(),
         title: "Sample".to_string(),
         price_minor: 100,
+        categories: Vec::new(),
     });
     let facade = OrchestratorFacade::new(
         Arc::new(catalog),

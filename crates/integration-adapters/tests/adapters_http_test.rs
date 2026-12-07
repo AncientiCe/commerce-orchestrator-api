@@ -349,3 +349,25 @@ async fn a_rejected_discount_call_is_an_error() {
         .await
         .is_err());
 }
+
+#[tokio::test]
+async fn catalog_search_reads_item_categories_and_tolerates_their_absence() {
+    use integration_adapters::CatalogHttpAdapter;
+    use provider_contracts::CatalogProvider;
+
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/catalog/search"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "products": [
+                { "id": "sku_1", "title": "Mug", "price_minor": 1000, "categories": ["Kitchen", "Gifts"] },
+                { "id": "sku_2", "title": "Cap", "price_minor": 1800 }
+            ]
+        })))
+        .mount(&server)
+        .await;
+    let catalog = CatalogHttpAdapter::new(server.uri(), ClientConfig::default()).unwrap();
+    let items = catalog.search_items(None).await.unwrap();
+    assert_eq!(items[0].categories, ["Kitchen", "Gifts"]);
+    assert!(items[1].categories.is_empty());
+}

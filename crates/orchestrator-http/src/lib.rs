@@ -2,6 +2,7 @@
 
 pub mod app;
 pub mod auth;
+pub mod catalog_page;
 pub mod config;
 pub mod dto;
 pub mod error;

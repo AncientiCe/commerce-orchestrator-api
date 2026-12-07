@@ -17,6 +17,7 @@ fn test_state() -> AppState {
         id: "SKU-1".to_string(),
         title: "Test Product".to_string(),
         price_minor: 1000,
+        categories: Vec::new(),
     });
     let facade = orchestrator_api::OrchestratorFacade::new(
         Arc::new(catalog),
@@ -38,6 +39,7 @@ fn test_state_with_optional_providers() -> AppState {
         id: "SKU-1".to_string(),
         title: "Test Product".to_string(),
         price_minor: 1000,
+        categories: Vec::new(),
     });
     let facade = orchestrator_api::OrchestratorFacade::new(
         Arc::new(catalog),

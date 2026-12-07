@@ -21,6 +21,7 @@ fn build_facade() -> OrchestratorFacade {
         id: "item_1".to_string(),
         title: "Sample Product".to_string(),
         price_minor: 1_000,
+        categories: Vec::new(),
     });
     OrchestratorFacade::new(
         Arc::new(catalog),

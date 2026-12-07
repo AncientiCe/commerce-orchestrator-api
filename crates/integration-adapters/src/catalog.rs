@@ -11,6 +11,9 @@ pub struct CatalogItemDto {
     pub id: String,
     pub title: String,
     pub price_minor: i64,
+    /// Category values; absent when the catalog does not categorise items.
+    #[serde(default)]
+    pub categories: Vec<String>,
 }
 
 #[derive(Debug, serde::Serialize)]
@@ -35,6 +38,7 @@ impl From<CatalogItemDto> for CatalogItem {
             id: dto.id,
             title: dto.title,
             price_minor: dto.price_minor,
+            categories: dto.categories,
         }
     }
 }

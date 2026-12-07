@@ -135,7 +135,7 @@ Codes follow the UCP signatures specification:
 | Method | Path | Description |
 |--------|------|-------------|
 | `GET` | `/api/v1/catalog/items/:id` | Legacy catalog item lookup. |
-| `POST` | `/api/v1/ucp/catalog/search` | UCP-native catalog search. Body: `{ "query": "..." }`. |
+| `POST` | `/api/v1/ucp/catalog/search` | UCP-native catalog search. Body: `{ "query": "...", "filters": { "categories": ["..."], "price": { "min": 0, "max": 5000 } }, "pagination": { "limit": 10, "cursor": "..." } }`, every field optional. See [catalog search pages](#catalog-search-filters-and-pages). |
 | `POST` | `/api/v1/ucp/catalog/lookup` | UCP-native batch lookup. Body: `{ "ids": ["SKU-1"] }`; misses are returned as UCP `messages`. |
 | `POST` | `/api/v1/ucp/catalog/product` | UCP-native product lookup. Body: `{ "id": "SKU-1" }`. |
 | `GET` | `/api/v1/orders/:id` | Legacy order lookup with tenant isolation. |
@@ -311,6 +311,28 @@ sequenceDiagram
     Orchestrator-->>Agent: 422 AMOUNT_MISMATCH (idempotency key released)
   end
 ```
+
+### Catalog search filters and pages
+
+UCP catalog search (`POST /api/v1/ucp/catalog/search` and the `search_catalog` MCP tool) sends `query` to your catalog provider, then the orchestrator applies `filters` and `pagination` to the provider's matches. `filters.categories` match an item in any listed category, `filters.price.min` / `max` are inclusive minor-unit bounds, and every filter given must hold. A page holds `pagination.limit` products (10 when omitted, at most 100); the response's `pagination` has `has_next_page`, `total_count` and, when there is a next page, an opaque `cursor` to send back. A cursor only continues the search (query and filters) it came from.
+
+```mermaid
+sequenceDiagram
+    participant Agent
+    participant Orchestrator
+    participant Catalog as Catalog provider
+    Agent->>Orchestrator: search (query, filters, limit 10)
+    Orchestrator->>Catalog: POST /catalog/search (query)
+    Catalog-->>Orchestrator: every match, stable order
+    Orchestrator-->>Agent: products 1-10, has_next_page, cursor
+    Agent->>Orchestrator: search (same query and filters, cursor)
+    Orchestrator->>Catalog: POST /catalog/search (query)
+    Orchestrator-->>Agent: products 11-20, ...
+```
+
+- A `limit` below 1 or a cursor that is malformed or belongs to another search is `400 INVALID_LIMIT` / `INVALID_CURSOR` on REST and `-32602` over MCP.
+- Paging relies on your catalog provider returning matches in the same order each time. Categories come from the provider's optional `categories` on each item; items without them only match searches that filter by price or not at all.
+- Over MCP, products list their categories as UCP `categories: [{ "value": "..." }]`; the REST body lists them as `categories: ["..."]`.
 
 ### ACP REST bodies (2026-04-17)
 
