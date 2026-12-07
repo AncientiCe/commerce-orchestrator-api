@@ -7,9 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.14.0] - 2026-12-07
+
+Retries are safe across replicas, and catalog search pages and filters. ACP REST answers a retried request with its first response, as ACP `2026-04-17` specifies, and UCP A2A replays a retried `messageId` from any replica; both use a new response replay store in memory, on disk or in Postgres. UCP catalog search applies `filters` and cursor `pagination`, an unknown catalog item is now "not found" instead of a server error, and a catalog outage is reported as one. Protocol targets are unchanged: UCP `2026-08-25`, A2A `1.0`, MCP `2026-07-28`, ACP `2026-04-17`, AP2 `0.2`.
+
 ### Upgrading
 
-1. **PostgreSQL:** run the migration Job before rolling the new image. Migration `0014_response_replay` stores ACP REST responses for `Idempotency-Key` replay.
+1. **PostgreSQL:** run the migration Job before rolling the new image. Migration `0014_response_replay` stores ACP REST responses for `Idempotency-Key` replay and UCP A2A replies by `messageId`.
+2. **UCP catalog search clients:** search now returns 10 products per page unless you send `pagination.limit` (up to 100). Follow `pagination.cursor` while `has_next_page` is true to read every match.
+3. **Catalog services:** answer `404` on `GET /items/{item_id}` for an unknown item. Any other failure is now reported to agents as `503 CATALOG_UNAVAILABLE` rather than "item not found". Items may carry an optional `categories` list for search filters.
+4. **Images:** pull `ghcr.io/ancientice/commerce-orchestrator-api:0.14.0`.
 
 ### Added
 
@@ -405,6 +412,7 @@ Recorded in the [conformance matrix](https://github.com/AncientiCe/commerce-orch
 
 - File-backed persistence is directory-based JSON; not suitable for high concurrency without external locking.
 
+[0.14.0]: https://github.com/AncientiCe/commerce-orchestrator-api/releases/tag/v0.14.0
 [0.13.0]: https://github.com/AncientiCe/commerce-orchestrator-api/releases/tag/v0.13.0
 [0.12.0]: https://github.com/AncientiCe/commerce-orchestrator-api/releases/tag/v0.12.0
 [0.11.0]: https://github.com/AncientiCe/commerce-orchestrator-api/releases/tag/v0.11.0

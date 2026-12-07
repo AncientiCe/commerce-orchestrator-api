@@ -3,7 +3,7 @@
   "name": "io.github.AncientiCe/commerce-orchestrator",
   "title": "Commerce Orchestrator",
   "description": "Agentic commerce: carts, checkout and payments over your catalog, pricing, tax and PSP backends",
-  "version": "0.13.0",
+  "version": "0.14.0",
   "websiteUrl": "https://github.com/AncientiCe/commerce-orchestrator-api",
   "repository": {
     "url": "https://github.com/AncientiCe/commerce-orchestrator-api",
@@ -12,7 +12,7 @@
   "packages": [
     {
       "registryType": "oci",
-      "identifier": "ghcr.io/ancientice/commerce-orchestrator-api:0.13.0",
+      "identifier": "ghcr.io/ancientice/commerce-orchestrator-api:0.14.0",
       "transport": {
         "type": "streamable-http",
         "url": "http://localhost:8080/api/v1/mcp/message"

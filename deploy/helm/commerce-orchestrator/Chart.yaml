@@ -7,7 +7,7 @@ type: application
 # Chart version. Bump it when the chart changes; appVersion follows the release.
 version: 0.1.0
 # The default image tag. Kept equal to the workspace version by deploy_manifests_test.
-appVersion: "0.13.0"
+appVersion: "0.14.0"
 kubeVersion: ">=1.25.0-0"
 home: https://github.com/AncientiCe/commerce-orchestrator-api
 sources:

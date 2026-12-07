@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Commerce Orchestrator downstream provider APIs
-  version: 0.13.0
+  version: 0.14.0
   summary: The HTTP APIs the orchestrator calls on your side.
   description: |
     These are the endpoints **you implement** so the orchestrator can reach your

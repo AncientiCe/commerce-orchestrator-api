@@ -377,7 +377,7 @@ checksum = "be95d4a884358a21a199689323c29e9256b4a1b315e22f183d155422041d3a9a"
 
 [[package]]
 name = "consumer_example"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "async-trait",
  "orchestrator-api",
@@ -1054,7 +1054,7 @@ dependencies = [
 
 [[package]]
 name = "happy_path"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "orchestrator-api",
  "orchestrator-core",
@@ -1393,7 +1393,7 @@ dependencies = [
 
 [[package]]
 name = "integration-adapters"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "async-trait",
  "jsonschema",
@@ -1873,7 +1873,7 @@ checksum = "7e036b411754132fd6b74e94b74e9a13c5cf606fa93d1885c35860d3060820b1"
 
 [[package]]
 name = "orchestrator-api"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "async-trait",
  "base64 0.23.1",
@@ -1902,7 +1902,7 @@ dependencies = [
 
 [[package]]
 name = "orchestrator-core"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "jiff",
  "serde",
@@ -1912,7 +1912,7 @@ dependencies = [
 
 [[package]]
 name = "orchestrator-http"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "async-trait",
  "axum",
@@ -1948,7 +1948,7 @@ dependencies = [
 
 [[package]]
 name = "orchestrator-mcp"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "async-trait",
  "orchestrator-api",
@@ -1964,7 +1964,7 @@ dependencies = [
 
 [[package]]
 name = "orchestrator-observability"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "jiff",
  "once_cell",
@@ -1977,7 +1977,7 @@ dependencies = [
 
 [[package]]
 name = "orchestrator-runtime"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "async-trait",
  "hex",
@@ -2210,7 +2210,7 @@ dependencies = [
 
 [[package]]
 name = "provider-contracts"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "async-trait",
  "orchestrator-core",
@@ -2220,7 +2220,7 @@ dependencies = [
 
 [[package]]
 name = "provider-mocks"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "async-trait",
  "orchestrator-core",

@@ -14,7 +14,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Existing release tag to build, e.g. v0.13.0"
+        description: "Existing release tag to build, e.g. v0.14.0"
         required: true
       latest:
         description: "Also move the `latest` tag to this build"
