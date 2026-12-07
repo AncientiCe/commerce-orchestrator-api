@@ -141,6 +141,12 @@ fn orchestrator_error_to_http(e: &FacadeError) -> (StatusCode, &'static str) {
             RunnerError::CartCanceled => (StatusCode::CONFLICT, "CART_CANCELED"),
             RunnerError::GeoBlocked => (StatusCode::FORBIDDEN, "GEO_BLOCKED"),
             RunnerError::MissingCartId => (StatusCode::BAD_REQUEST, "MISSING_CART_ID"),
+            RunnerError::Catalog(provider_contracts::CatalogError::NotFound(_)) => {
+                (StatusCode::NOT_FOUND, "ITEM_NOT_FOUND")
+            }
+            RunnerError::Catalog(provider_contracts::CatalogError::Unavailable(_)) => {
+                (StatusCode::SERVICE_UNAVAILABLE, "CATALOG_UNAVAILABLE")
+            }
             _ => (StatusCode::INTERNAL_SERVER_ERROR, "RUNNER_ERROR"),
         },
     }
@@ -150,6 +156,24 @@ fn orchestrator_error_to_http(e: &FacadeError) -> (StatusCode, &'static str) {
 mod tests {
     use super::*;
     use orchestrator_runtime::RunnerError;
+
+    /// A missing item is the caller's mistake and an unreachable catalog an
+    /// outage; both used to surface as `500 RUNNER_ERROR`.
+    #[test]
+    fn catalog_failures_map_by_kind() {
+        use provider_contracts::CatalogError;
+        let (status, code) = orchestrator_error_to_http(&FacadeError::Runner(
+            RunnerError::Catalog(CatalogError::NotFound("x".to_string())),
+        ));
+        assert_eq!((status, code), (StatusCode::NOT_FOUND, "ITEM_NOT_FOUND"));
+        let (status, code) = orchestrator_error_to_http(&FacadeError::Runner(
+            RunnerError::Catalog(CatalogError::Unavailable("down".to_string())),
+        ));
+        assert_eq!(
+            (status, code),
+            (StatusCode::SERVICE_UNAVAILABLE, "CATALOG_UNAVAILABLE")
+        );
+    }
 
     /// A refusal has to look like a refusal. Both of these used to fall through
     /// to the catch-all and surface as `500 RUNNER_ERROR`.

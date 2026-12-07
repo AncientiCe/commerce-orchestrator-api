@@ -689,15 +689,14 @@ async fn a_retry_on_another_replica_is_replayed() {
 async fn a_failed_message_does_not_spend_its_message_id() {
     let server = server();
     let message_id = new_id();
-    let refused = send_as(
+    let (_, refused) = send(
         &server,
         None,
         &message_id,
         add_to_checkout("NO-SUCH-SKU", 1),
-        None,
     )
     .await;
-    rpc_error(&refused);
+    assert_eq!(refused["messages"][0]["code"], "not_found");
     let (_, applied) = send(&server, None, &message_id, add_to_checkout("SKU-1", 2)).await;
     assert_eq!(total_quantity(&applied), 2);
 }

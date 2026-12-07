@@ -319,7 +319,9 @@ impl From<ApiError> for A2aError {
     fn from(error: ApiError) -> Self {
         let (status, code, message) = error.parts();
         Self {
-            rpc_code: if status.is_server_error() {
+            // A dependency that is down (503) is an outage the caller can
+            // retry, not a fault in this agent.
+            rpc_code: if status.is_server_error() && status != StatusCode::SERVICE_UNAVAILABLE {
                 INTERNAL_ERROR
             } else {
                 SERVER_ERROR

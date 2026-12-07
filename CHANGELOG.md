@@ -24,6 +24,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **An unknown catalog item is "not found", not a server error.** Adding or looking up an item the catalog does not have answered `500 RUNNER_ERROR` (A2A `-32603`) on every binding. It is now `404 ITEM_NOT_FOUND` on REST, a UCP `not_found` message over MCP and A2A, and ACP `400 invalid_request` / `not_found`.
+- **A catalog outage is no longer reported as a missing item.** The catalog HTTP adapter mapped every failure (timeouts, an open circuit, error statuses, unreadable bodies) to "item not found". Only a `404` for the item means that now; anything else is `503 CATALOG_UNAVAILABLE` (ACP `service_unavailable`, A2A `-32000` with HTTP `503`). New counters `catalog_item_not_found_total` and `catalog_unavailable_total`.
 - **A retried ACP create no longer makes a second checkout session or cart**, and a retried cancel answers with the canceled session instead of `405`.
 
 ### Security

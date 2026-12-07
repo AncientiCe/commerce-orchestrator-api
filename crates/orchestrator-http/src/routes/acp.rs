@@ -158,6 +158,13 @@ impl AcpError {
     fn from_api(error: ApiError, not_found: &str) -> Self {
         let (status, code, message) = error.parts();
         match (status, code.as_str()) {
+            (StatusCode::NOT_FOUND, "ITEM_NOT_FOUND") => Self::new(
+                StatusCode::BAD_REQUEST,
+                "invalid_request",
+                "not_found",
+                message,
+                None,
+            ),
             (StatusCode::NOT_FOUND, _) => {
                 let param = (not_found == "session_not_found").then_some("$.id");
                 Self::new(status, "invalid_request", not_found, message, param)

@@ -80,11 +80,14 @@ impl CatalogProvider for CatalogHttpAdapter {
         let correlation_id = None::<&str>;
         let resp = get_with_retry(&self.client, &url, correlation_id, &self.config)
             .await
-            .map_err(CatalogError::from)?;
+            .map_err(|error| match error {
+                AdapterError::Status(404, _) => CatalogError::NotFound(item_id.to_string()),
+                other => CatalogError::from(other),
+            })?;
         let dto: CatalogItemDto = resp
             .json()
             .await
-            .map_err(|e| CatalogError::NotFound(format!("invalid catalog response: {}", e)))?;
+            .map_err(|e| CatalogError::Unavailable(format!("invalid catalog response: {}", e)))?;
         Ok(dto.into())
     }
 
@@ -98,7 +101,7 @@ impl CatalogProvider for CatalogHttpAdapter {
         let dto: CatalogItemsResponse = resp
             .json()
             .await
-            .map_err(|e| CatalogError::NotFound(format!("invalid catalog response: {}", e)))?;
+            .map_err(|e| CatalogError::Unavailable(format!("invalid catalog response: {}", e)))?;
         Ok(dto.products.into_iter().map(CatalogItem::from).collect())
     }
 
@@ -112,7 +115,7 @@ impl CatalogProvider for CatalogHttpAdapter {
         let dto: CatalogItemsResponse = resp
             .json()
             .await
-            .map_err(|e| CatalogError::NotFound(format!("invalid catalog response: {}", e)))?;
+            .map_err(|e| CatalogError::Unavailable(format!("invalid catalog response: {}", e)))?;
         Ok(dto.products.into_iter().map(CatalogItem::from).collect())
     }
 }

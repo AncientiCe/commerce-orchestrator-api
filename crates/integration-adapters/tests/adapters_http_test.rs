@@ -371,3 +371,34 @@ async fn catalog_search_reads_item_categories_and_tolerates_their_absence() {
     assert_eq!(items[0].categories, ["Kitchen", "Gifts"]);
     assert!(items[1].categories.is_empty());
 }
+
+#[tokio::test]
+async fn catalog_get_item_tells_a_missing_item_from_an_outage() {
+    use integration_adapters::CatalogHttpAdapter;
+    use provider_contracts::{CatalogError, CatalogProvider};
+
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/items/missing"))
+        .respond_with(ResponseTemplate::new(404))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/items/broken"))
+        .respond_with(ResponseTemplate::new(503))
+        .mount(&server)
+        .await;
+    let config = ClientConfig {
+        max_retries: 0,
+        ..ClientConfig::default()
+    };
+    let catalog = CatalogHttpAdapter::new(server.uri(), config).unwrap();
+    assert!(matches!(
+        catalog.get_item("missing").await,
+        Err(CatalogError::NotFound(id)) if id == "missing"
+    ));
+    assert!(matches!(
+        catalog.get_item("broken").await,
+        Err(CatalogError::Unavailable(_))
+    ));
+}

@@ -5,8 +5,13 @@ use thiserror::Error;
 
 #[derive(Debug, Error)]
 pub enum CatalogError {
+    /// The catalog has no item with this id: the caller's mistake.
     #[error("item not found: {0}")]
     NotFound(String),
+    /// The catalog could not answer (unreachable, timed out, an error status
+    /// or an unreadable body): an outage, not a missing item.
+    #[error("catalog unavailable: {0}")]
+    Unavailable(String),
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]

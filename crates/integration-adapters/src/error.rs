@@ -28,9 +28,11 @@ pub enum AdapterError {
     Config(String),
 }
 
+/// A failed catalog call is an outage. Only `get_item` can tell a missing
+/// item (a `404` for that item) apart, and does so itself.
 impl From<AdapterError> for CatalogError {
     fn from(e: AdapterError) -> Self {
-        CatalogError::NotFound(e.to_string())
+        CatalogError::Unavailable(e.to_string())
     }
 }
 

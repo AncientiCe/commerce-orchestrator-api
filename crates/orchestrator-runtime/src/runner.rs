@@ -329,7 +329,12 @@ impl Runner {
             }
             CartCommand::AddItem(payload) => {
                 let id = cart_id.ok_or(RunnerError::MissingCartId)?;
-                let item = self.providers.catalog.get_item(&payload.item_id).await?;
+                let item = self
+                    .providers
+                    .catalog
+                    .get_item(&payload.item_id)
+                    .await
+                    .map_err(catalog_error)?;
                 let mut projection = self
                     .event_store
                     .get_cart_snapshot(&id)
@@ -1349,7 +1354,7 @@ impl Runner {
             .catalog
             .get_item(item_id)
             .await
-            .map_err(RunnerError::Catalog)
+            .map_err(catalog_error)
     }
 
     /// Look up multiple catalog items by ID.
@@ -1361,7 +1366,7 @@ impl Runner {
             .catalog
             .lookup_items(item_ids)
             .await
-            .map_err(RunnerError::Catalog)
+            .map_err(catalog_error)
     }
 
     /// Search catalog items.
@@ -1373,7 +1378,7 @@ impl Runner {
             .catalog
             .search_items(query)
             .await
-            .map_err(RunnerError::Catalog)
+            .map_err(catalog_error)
     }
 
     /// Record an AP2 mandate id as seen until expiry. Returns false on replay.
@@ -1638,7 +1643,11 @@ impl Runner {
             .and_then(|rest| rest.split(':').next())
             .filter(|item| !item.is_empty())
         {
-            self.providers.catalog.get_item(item_id).await?;
+            self.providers
+                .catalog
+                .get_item(item_id)
+                .await
+                .map_err(catalog_error)?;
         }
         Ok(())
     }
@@ -1717,6 +1726,16 @@ pub enum OutboxOutcome {
     Retrying { attempts: u32 },
     /// Out of attempts: the message moved to the dead-letter store.
     DeadLettered,
+}
+
+/// A catalog failure as a runner error, counted by kind: a missing item
+/// (`catalog_item_not_found_total`) or an outage (`catalog_unavailable_total`).
+fn catalog_error(error: provider_contracts::CatalogError) -> RunnerError {
+    orchestrator_observability::incr(match &error {
+        provider_contracts::CatalogError::NotFound(_) => "catalog_item_not_found_total",
+        provider_contracts::CatalogError::Unavailable(_) => "catalog_unavailable_total",
+    });
+    RunnerError::Catalog(error)
 }
 
 #[derive(Debug, thiserror::Error)]

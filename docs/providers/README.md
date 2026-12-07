@@ -51,6 +51,7 @@ sequenceDiagram
 
 - **Money is an integer in minor units** (cents for USD), never a float.
 - **Honour `Idempotency-Key`** on authorize, capture, void, refund and delegate payment. A repeat with the same key must return the first outcome without moving money again. The orchestrator relies on this to retry safely.
+- **Answer `404` for an unknown catalog item** on `GET /items/{item_id}`. That is the only answer the orchestrator reports to agents as "not found"; any other failure of the catalog is reported as the catalog being unavailable (`503 CATALOG_UNAVAILABLE`).
 - **Answer non-2xx for failures.** Any non-2xx response fails that step. Transient statuses (408, 425, 429, 500, 502, 503, 504) are retried for GETs and idempotency-keyed requests, honouring `Retry-After` up to 30 seconds.
 - **Ignore fields you do not need.** The orchestrator sends its full cart projection; new optional fields can appear in later versions.
 
