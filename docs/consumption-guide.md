@@ -641,7 +641,7 @@ sequenceDiagram
       "a2a.ucp.checkout.signals": {"dev.ucp.buyer_ip": "203.0.113.42"}}}]}}}
 ```
 
-- **Idempotency**: `messageId` is the idempotency key. A retried message is answered with the first reply and not applied again; reusing a `messageId` for a different message is `-32000` / HTTP `409` (`IDEMPOTENCY_CONFLICT`). Each replica remembers its last 10,000 messages; completion is also guarded by the checkout runner's durable key.
+- **Idempotency**: `messageId` is the idempotency key. A retried message is answered with the first reply and not applied again; reusing a `messageId` for a different message is `-32000` / HTTP `409` (`IDEMPOTENCY_CONFLICT`), and retrying while the first copy is still running is `-32000` / `409` (`IDEMPOTENCY_IN_FLIGHT`): wait a moment and retry. Replies are kept 24 hours per tenant in the same store as the orchestrator's other state, so a retry reaching another replica is still answered from it. A message that fails does not spend its `messageId`; completion is also guarded by the checkout runner's durable key.
 - **Business errors** (unknown checkout, validation, payment failure) are a normal reply whose `a2a.ucp.checkout` is a UCP error response: `{"ucp": {"status": "error"}, "messages": [{"type": "error", "code": "not_found", …}]}`.
 - **Protocol errors**: missing or invalid `UCP-Agent` profile `-32001` (`data.code: invalid_profile_url`); another tenant's checkout `-32000` with HTTP `403` (`data.reason: TENANT_MISMATCH`); an unknown action or an AP2 mandate (`ap2.checkout_mandate`, not supported here) `-32602`.
 - Cart, catalog and order have no UCP A2A binding; use the REST or MCP bindings.

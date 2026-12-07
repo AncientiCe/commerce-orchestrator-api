@@ -42,9 +42,6 @@ pub struct AppState {
     /// UCP platform profile negotiation (`UCP_PROFILE_NEGOTIATION`), shared by
     /// the REST and MCP bindings. `None` behaves like mode `off`.
     pub ucp_negotiation: Option<Arc<crate::ucp_negotiation::UcpNegotiator>>,
-    /// Replies to recent UCP A2A messages, so a retried `messageId` is
-    /// answered again instead of applied twice.
-    pub(crate) a2a_replay: Arc<crate::routes::ReplayCache>,
     /// Browser origins allowed to call the MCP endpoints
     /// (`MCP_ALLOWED_ORIGINS`). Requests without an `Origin` header are not
     /// affected.
@@ -73,7 +70,6 @@ impl AppState {
             default_merchant_id: None,
             catalog_currency: None,
             ucp_negotiation: None,
-            a2a_replay: Arc::default(),
             mcp_allowed_origins: crate::mcp_transport::AllowedOrigins::default(),
         }
     }

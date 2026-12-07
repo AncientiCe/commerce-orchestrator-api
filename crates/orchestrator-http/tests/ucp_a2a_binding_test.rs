@@ -631,3 +631,73 @@ async fn a_3ds_step_up_is_a_payment_authentication_action_over_a2a() {
 fn action_parts(name: &str) -> Vec<Value> {
     action(name)
 }
+
+/// Two replicas behind one load balancer share their stores (here, one
+/// facade), so a retry that lands on the other replica is still a replay.
+#[tokio::test]
+async fn a_retry_on_another_replica_is_replayed() {
+    let shared = facade();
+    let replica = || {
+        TestServer::new(
+            app::app().with_state(
+                AppState::new(shared.clone())
+                    .with_discovery_base_url(BASE.to_string())
+                    .with_default_merchant_id("m1".to_string())
+                    .with_catalog_currency("USD".to_string()),
+            ),
+        )
+    };
+    let (first_replica, second_replica) = (replica(), replica());
+    let message_id = new_id();
+    let (context_id, first) = send(
+        &first_replica,
+        None,
+        &message_id,
+        add_to_checkout("SKU-1", 1),
+    )
+    .await;
+    let (retry_context, retried) = send(
+        &second_replica,
+        None,
+        &message_id,
+        add_to_checkout("SKU-1", 1),
+    )
+    .await;
+    assert_eq!(
+        retry_context, context_id,
+        "the same checkout, not a new one"
+    );
+    assert_eq!(retried["id"], first["id"]);
+    assert_eq!(total_quantity(&retried), 1);
+
+    let conflict = send_as(
+        &second_replica,
+        None,
+        &message_id,
+        add_to_checkout("SKU-2", 3),
+        None,
+    )
+    .await;
+    conflict.assert_status(StatusCode::CONFLICT);
+    assert_eq!(
+        rpc_error(&conflict)["data"]["reason"],
+        "IDEMPOTENCY_CONFLICT"
+    );
+}
+
+#[tokio::test]
+async fn a_failed_message_does_not_spend_its_message_id() {
+    let server = server();
+    let message_id = new_id();
+    let refused = send_as(
+        &server,
+        None,
+        &message_id,
+        add_to_checkout("NO-SUCH-SKU", 1),
+        None,
+    )
+    .await;
+    rpc_error(&refused);
+    let (_, applied) = send(&server, None, &message_id, add_to_checkout("SKU-1", 2)).await;
+    assert_eq!(total_quantity(&applied), 2);
+}
