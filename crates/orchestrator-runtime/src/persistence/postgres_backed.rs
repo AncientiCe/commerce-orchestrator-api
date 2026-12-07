@@ -19,6 +19,7 @@ use crate::events::CartStreamEvent;
 use crate::idempotency::{IdempotencyKey, IdempotencyState};
 use crate::inventory::ReservationRecord;
 use crate::payment_state::PaymentStateStore;
+use crate::replay::{ReplayedResponse, ResponseReplayState, ResponseReplayStore};
 use crate::store_error::StoreError;
 use crate::store_traits::*;
 use crate::webhooks::{WebhookRegistration, WebhookStore};
@@ -37,6 +38,7 @@ pub struct PostgresStores {
     mandate_dedupe_store: std::sync::Arc<dyn MandateDedupeStore>,
     webhook_store: std::sync::Arc<dyn WebhookStore>,
     authentication_store: std::sync::Arc<dyn CheckoutAuthenticationStore>,
+    response_replay: std::sync::Arc<dyn ResponseReplayStore>,
 }
 
 impl PostgresStores {
@@ -76,6 +78,9 @@ impl PostgresStores {
     pub fn authentication_store(&self) -> std::sync::Arc<dyn CheckoutAuthenticationStore> {
         std::sync::Arc::clone(&self.authentication_store)
     }
+    pub fn response_replay(&self) -> std::sync::Arc<dyn ResponseReplayStore> {
+        std::sync::Arc::clone(&self.response_replay)
+    }
 }
 
 /// Open or create PostgreSQL-backed stores.
@@ -110,7 +115,9 @@ pub async fn open_postgres_stores(database_url: &str) -> Result<PostgresStores, 
     let webhook_store: std::sync::Arc<dyn WebhookStore> =
         std::sync::Arc::new(PostgresWebhookStore::new(pool.clone()));
     let authentication_store: std::sync::Arc<dyn CheckoutAuthenticationStore> =
-        std::sync::Arc::new(PostgresCheckoutAuthenticationStore { pool });
+        std::sync::Arc::new(PostgresCheckoutAuthenticationStore { pool: pool.clone() });
+    let response_replay: std::sync::Arc<dyn ResponseReplayStore> =
+        std::sync::Arc::new(PostgresResponseReplayStore { pool });
 
     Ok(PostgresStores {
         event_store,
@@ -125,6 +132,7 @@ pub async fn open_postgres_stores(database_url: &str) -> Result<PostgresStores, 
         mandate_dedupe_store,
         webhook_store,
         authentication_store,
+        response_replay,
     })
 }
 
@@ -134,7 +142,7 @@ pub async fn open_postgres_stores(database_url: &str) -> Result<PostgresStores, 
 const ADVISORY_LOCK_SQL: &str = "SELECT pg_advisory_xact_lock(4_113_2026)";
 
 /// Statements applied at startup, in order, beginning with the advisory lock.
-fn migration_plan() -> [&'static str; 14] {
+fn migration_plan() -> [&'static str; 15] {
     [
         ADVISORY_LOCK_SQL,
         include_str!("../../migrations/0001_events.sql"),
@@ -150,6 +158,7 @@ fn migration_plan() -> [&'static str; 14] {
         include_str!("../../migrations/0011_webhooks.sql"),
         include_str!("../../migrations/0012_outbox_lease.sql"),
         include_str!("../../migrations/0013_checkout_authentication.sql"),
+        include_str!("../../migrations/0014_response_replay.sql"),
     ]
 }
 
@@ -903,6 +912,95 @@ impl PaymentStateStore for PostgresPaymentStateStore {
             .await
             .ok()?;
         row.and_then(|r| serde_json::from_value(r.get("state")).ok())
+    }
+}
+
+#[derive(Clone)]
+struct PostgresResponseReplayStore {
+    pool: Pool<Postgres>,
+}
+
+#[async_trait]
+impl ResponseReplayStore for PostgresResponseReplayStore {
+    async fn claim(
+        &self,
+        key: &str,
+        fingerprint: &str,
+        expires_at: i64,
+    ) -> Result<Option<ResponseReplayState>, StoreError> {
+        let now = jiff::Timestamp::now().as_second();
+        let in_flight = ResponseReplayState::InFlight {
+            fingerprint: fingerprint.to_string(),
+        };
+        let mut tx = self.pool.begin().await.map_err(store_other)?;
+        // An expired record is taken over in the same statement, so two
+        // replicas racing on one key still see exactly one winner.
+        let claimed = query(
+            "INSERT INTO response_replay (replay_key, state, expires_at) VALUES ($1, $2, $3)
+             ON CONFLICT (replay_key) DO UPDATE
+               SET state = EXCLUDED.state, expires_at = EXCLUDED.expires_at
+               WHERE response_replay.expires_at <= $4",
+        )
+        .bind(key)
+        .bind(to_json_value(&in_flight)?)
+        .bind(expires_at)
+        .bind(now)
+        .execute(tx.as_mut())
+        .await
+        .map_err(store_other)?
+        .rows_affected()
+            == 1;
+        let held = if claimed {
+            None
+        } else {
+            let row = query("SELECT state FROM response_replay WHERE replay_key = $1")
+                .bind(key)
+                .fetch_one(tx.as_mut())
+                .await
+                .map_err(store_other)?;
+            Some(from_json_value(row.get("state"))?)
+        };
+        tx.commit().await.map_err(store_other)?;
+        query("DELETE FROM response_replay WHERE expires_at <= $1")
+            .bind(now)
+            .execute(&self.pool)
+            .await
+            .map_err(store_other)?;
+        Ok(held)
+    }
+
+    async fn complete(
+        &self,
+        key: &str,
+        fingerprint: &str,
+        response: ReplayedResponse,
+        expires_at: i64,
+    ) -> Result<(), StoreError> {
+        let completed = ResponseReplayState::Completed {
+            fingerprint: fingerprint.to_string(),
+            response,
+        };
+        query(
+            "INSERT INTO response_replay (replay_key, state, expires_at) VALUES ($1, $2, $3)
+             ON CONFLICT (replay_key) DO UPDATE
+               SET state = EXCLUDED.state, expires_at = EXCLUDED.expires_at",
+        )
+        .bind(key)
+        .bind(to_json_value(&completed)?)
+        .bind(expires_at)
+        .execute(&self.pool)
+        .await
+        .map_err(store_other)?;
+        Ok(())
+    }
+
+    async fn release(&self, key: &str) -> Result<(), StoreError> {
+        query("DELETE FROM response_replay WHERE replay_key = $1 AND state ? 'InFlight'")
+            .bind(key)
+            .execute(&self.pool)
+            .await
+            .map_err(store_other)?;
+        Ok(())
     }
 }
 

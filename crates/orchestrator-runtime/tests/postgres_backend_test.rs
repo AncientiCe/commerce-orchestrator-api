@@ -404,3 +404,54 @@ async fn a_full_checkout_runs_on_the_postgres_backend() {
         .expect("idempotent replay");
     assert_eq!(replay.transaction_id, result.transaction_id);
 }
+
+/// ACP `Idempotency-Key` replay across replicas: two stores on one database
+/// see each other's claims and stored responses.
+#[tokio::test]
+async fn a_stored_response_is_replayed_by_another_replica() {
+    use orchestrator_runtime::{ReplayedResponse, ResponseReplayState};
+
+    let Some(url) = database_url() else { return };
+    let (scoped, _admin) = isolated(&url, "t_response_replay").await;
+    let first = open_postgres_stores(&scoped)
+        .await
+        .unwrap()
+        .response_replay();
+    let second = open_postgres_stores(&scoped)
+        .await
+        .unwrap()
+        .response_replay();
+    let later = jiff::Timestamp::now().as_second() + 3600;
+    let response = ReplayedResponse {
+        status: 201,
+        body: serde_json::json!({ "id": "cs_1" }),
+    };
+
+    assert_eq!(first.claim("k", "fp", later).await.unwrap(), None);
+    assert_eq!(
+        second.claim("k", "fp", later).await.unwrap(),
+        Some(ResponseReplayState::InFlight {
+            fingerprint: "fp".to_string()
+        })
+    );
+    first
+        .complete("k", "fp", response.clone(), later)
+        .await
+        .unwrap();
+    second.release("k").await.unwrap();
+    assert_eq!(
+        second.claim("k", "fp", later).await.unwrap(),
+        Some(ResponseReplayState::Completed {
+            fingerprint: "fp".to_string(),
+            response,
+        })
+    );
+
+    let past = jiff::Timestamp::now().as_second() - 1;
+    assert_eq!(first.claim("old", "fp", past).await.unwrap(), None);
+    assert_eq!(
+        second.claim("old", "fp", later).await.unwrap(),
+        None,
+        "an expired claim is taken over"
+    );
+}

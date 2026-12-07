@@ -12,11 +12,12 @@
 
 use std::collections::HashMap;
 use std::future::Future;
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock};
 use std::time::Instant;
 
 use axum::body::Bytes;
 use axum::extract::{Path, State};
+use axum::http::header::RETRY_AFTER;
 use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
@@ -30,6 +31,7 @@ use orchestrator_core::contract::{
     CheckoutRequest, CreateCartPayload, CustomerHint, PaymentAuthentication, PaymentIntent,
     RemoveItemPayload, TransactionResult, TransactionStatus, UpdateItemQtyPayload,
 };
+use orchestrator_runtime::{ReplayedResponse, ResponseReplayState, ResponseReplayStore};
 use serde_json::{json, Map, Value};
 
 use crate::auth::AuthContextExtractor;
@@ -930,19 +932,161 @@ fn acp_cart(projection: &CartProjection) -> Value {
 // --- REST binding -----------------------------------------------------------------
 
 const IDEMPOTENCY_KEY: HeaderName = HeaderName::from_static("idempotency-key");
+const IDEMPOTENT_REPLAYED: HeaderName = HeaderName::from_static("idempotent-replayed");
+
+/// How long a response stays replayable under its `Idempotency-Key`.
+const REPLAY_TTL_SECONDS: i64 = 24 * 60 * 60;
+/// What a retry that finds its key still in flight is told to wait.
+const IN_FLIGHT_RETRY_AFTER_SECONDS: u32 = 1;
 
 /// What a REST operation needs besides its own inputs.
 struct Rest {
     operation: &'static str,
-    /// ACP requires `Idempotency-Key` on every POST (and the cart PUT).
-    needs_key: bool,
+    /// For an operation that takes `Idempotency-Key` (every POST, and the
+    /// cart PUT): the request, as a retry under the same key must repeat it.
+    keyed: Option<String>,
     success: StatusCode,
 }
 
+/// The request an `Idempotency-Key` is spent on: the resource in the path and
+/// the body, as a SHA-256 of `id` and the body's canonical JSON (raw bytes
+/// when it is not JSON), so key order and whitespace do not count.
+fn fingerprint(id: &str, body: &Bytes) -> String {
+    use sha2::{Digest, Sha256};
+    let mut hasher = Sha256::new();
+    hasher.update(id.as_bytes());
+    hasher.update([0x1f]);
+    match serde_json::from_slice::<Value>(body) {
+        Ok(json) => hasher.update(json.to_string().as_bytes()),
+        Err(_) => hasher.update(body),
+    }
+    hasher
+        .finalize()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+/// A finished REST operation: the status, the body, and whether it is a
+/// stored response replayed for a retried `Idempotency-Key`.
+struct Answer {
+    status: StatusCode,
+    body: Value,
+    replayed: bool,
+}
+
+fn key_reused() -> AcpError {
+    AcpError::new(
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "invalid_request",
+        "idempotency_conflict",
+        "Idempotency-Key has already been used with a different request",
+        None,
+    )
+}
+
+fn key_in_flight() -> AcpError {
+    AcpError::new(
+        StatusCode::CONFLICT,
+        "invalid_request",
+        "idempotency_in_flight",
+        "A request with this Idempotency-Key is currently being processed",
+        None,
+    )
+}
+
+fn replay_store_error(error: orchestrator_runtime::StoreError) -> AcpError {
+    tracing::error!(error = %error, "idempotency replay store failed");
+    AcpError::new(
+        StatusCode::SERVICE_UNAVAILABLE,
+        "service_unavailable",
+        "service_unavailable",
+        "Idempotency-Key could not be checked; retry the request",
+        None,
+    )
+}
+
+/// Run `run` once per `Idempotency-Key`: the key is claimed for this caller
+/// and operation, a success is stored and replayed to retries with the same
+/// request, a failure releases the key, the same key with another request is
+/// `422 idempotency_conflict`, and one still running is `409
+/// idempotency_in_flight`. A session waiting on 3DS2 is not stored, so a
+/// retry of its complete reads where the checkout stands now.
+async fn run_once<Fut>(
+    store: &dyn ResponseReplayStore,
+    spec: &Rest,
+    tenant_id: &str,
+    key: &str,
+    fingerprint: &str,
+    run: Fut,
+) -> Result<Answer, AcpError>
+where
+    Fut: Future<Output = Result<Value, AcpError>>,
+{
+    let replay_key = format!(
+        "acp-rest\u{1f}{tenant_id}\u{1f}{}\u{1f}{key}",
+        spec.operation
+    );
+    let expires_at = jiff::Timestamp::now().as_second() + REPLAY_TTL_SECONDS;
+    let held = store
+        .claim(&replay_key, fingerprint, expires_at)
+        .await
+        .map_err(replay_store_error)?;
+    match held {
+        Some(
+            ResponseReplayState::InFlight { fingerprint: first }
+            | ResponseReplayState::Completed {
+                fingerprint: first, ..
+            },
+        ) if first != fingerprint => {
+            orchestrator_observability::incr("acp_rest_idempotency_conflict_total");
+            Err(key_reused())
+        }
+        Some(ResponseReplayState::InFlight { .. }) => {
+            orchestrator_observability::incr("acp_rest_idempotency_in_flight_total");
+            Err(key_in_flight())
+        }
+        Some(ResponseReplayState::Completed { response, .. }) => {
+            orchestrator_observability::incr("acp_rest_idempotent_replay_total");
+            Ok(Answer {
+                status: StatusCode::from_u16(response.status).unwrap_or(spec.success),
+                body: response.body,
+                replayed: true,
+            })
+        }
+        None => {
+            let outcome = run.await;
+            let settled = match &outcome {
+                Ok(body) if body["status"] != "authentication_required" => {
+                    let response = ReplayedResponse {
+                        status: spec.success.as_u16(),
+                        body: body.clone(),
+                    };
+                    store
+                        .complete(&replay_key, fingerprint, response, expires_at)
+                        .await
+                }
+                _ => store.release(&replay_key).await,
+            };
+            if let Err(error) = settled {
+                // The operation ran; only its replay record is missing.
+                tracing::error!(error = %error, "idempotency replay record not saved");
+            }
+            outcome.map(|body| Answer {
+                status: spec.success,
+                body,
+                replayed: false,
+            })
+        }
+    }
+}
+
 /// Run one ACP REST operation: `API-Version`, `Idempotency-Key` and
-/// authentication first, then `run`. Errors are ACP `Error` bodies; the key is
-/// echoed on success; calls are counted and timed as `acp_rest_<operation>`.
+/// authentication first, then `run`, once per key (see [`run_once`]). Errors
+/// are ACP `Error` bodies; the key is echoed on success; calls are counted
+/// and timed as `acp_rest_<operation>`.
 async fn rest<F, Fut>(
+    replay: Arc<dyn ResponseReplayStore>,
     spec: Rest,
     headers: &HeaderMap,
     auth: Result<AuthContextExtractor, ApiError>,
@@ -961,15 +1105,30 @@ where
         .map(str::to_string);
     let outcome = async {
         negotiate_acp_version(headers.get("api-version").and_then(|v| v.to_str().ok()))?;
-        if spec.needs_key && key.is_none() {
-            return Err(AcpError::invalid(
-                "idempotency_key_required",
-                "Idempotency-Key header is required",
-                None,
-            ));
-        }
+        let keyed = match (&spec.keyed, &key) {
+            (Some(_), None) => {
+                return Err(AcpError::invalid(
+                    "idempotency_key_required",
+                    "Idempotency-Key header is required",
+                    None,
+                ))
+            }
+            (Some(fingerprint), Some(key)) => Some((fingerprint.clone(), key.clone())),
+            (None, _) => None,
+        };
         let AuthContextExtractor(auth) = auth.map_err(|e| AcpError::from_api(e, "not_found"))?;
-        run(auth, key.clone()).await
+        match keyed {
+            Some((fingerprint, key)) => {
+                let tenant_id = auth.tenant_id.clone();
+                let run = run(auth, Some(key.clone()));
+                run_once(replay.as_ref(), &spec, &tenant_id, &key, &fingerprint, run).await
+            }
+            None => run(auth, key.clone()).await.map(|body| Answer {
+                status: spec.success,
+                body,
+                replayed: false,
+            }),
+        }
     }
     .await;
     let status = match &outcome {
@@ -982,14 +1141,29 @@ where
         started.elapsed().as_secs_f64(),
     );
     match outcome {
-        Ok(body) => {
-            let mut response = (spec.success, Json(body)).into_response();
+        Ok(answer) => {
+            let mut response = (answer.status, Json(answer.body)).into_response();
             if let Some(value) = key.and_then(|k| HeaderValue::from_str(&k).ok()) {
                 response.headers_mut().insert(IDEMPOTENCY_KEY, value);
             }
+            if answer.replayed {
+                response
+                    .headers_mut()
+                    .insert(IDEMPOTENT_REPLAYED, HeaderValue::from_static("true"));
+            }
             response
         }
-        Err(error) => error.into_response(),
+        Err(error) => {
+            let in_flight = error.code() == "idempotency_in_flight";
+            let mut response = error.into_response();
+            if in_flight {
+                response.headers_mut().insert(
+                    RETRY_AFTER,
+                    HeaderValue::from(IN_FLIGHT_RETRY_AFTER_SECONDS),
+                );
+            }
+            response
+        }
     }
 }
 
@@ -1017,12 +1191,18 @@ pub(crate) async fn create_checkout_session(
 ) -> Response {
     let spec = Rest {
         operation: "create_checkout_session",
-        needs_key: true,
+        keyed: Some(fingerprint("", &body)),
         success: StatusCode::CREATED,
     };
-    rest(spec, &headers, auth, |auth, _| async move {
-        run_acp_create_session(&state, &auth, None, &required_body(&body)?).await
-    })
+    rest(
+        state.facade.response_replay(),
+        spec,
+        &headers,
+        auth,
+        |auth, _| async move {
+            run_acp_create_session(&state, &auth, None, &required_body(&body)?).await
+        },
+    )
     .await
 }
 
@@ -1035,12 +1215,16 @@ pub(crate) async fn get_checkout_session(
 ) -> Response {
     let spec = Rest {
         operation: "get_checkout_session",
-        needs_key: false,
+        keyed: None,
         success: StatusCode::OK,
     };
-    rest(spec, &headers, auth, |auth, _| async move {
-        run_acp_get_session(&state, &auth, &id).await
-    })
+    rest(
+        state.facade.response_replay(),
+        spec,
+        &headers,
+        auth,
+        |auth, _| async move { run_acp_get_session(&state, &auth, &id).await },
+    )
     .await
 }
 
@@ -1054,12 +1238,18 @@ pub(crate) async fn update_checkout_session(
 ) -> Response {
     let spec = Rest {
         operation: "update_checkout_session",
-        needs_key: true,
+        keyed: Some(fingerprint(&id, &body)),
         success: StatusCode::OK,
     };
-    rest(spec, &headers, auth, |auth, _| async move {
-        run_acp_update_session(&state, &auth, &id, &required_body(&body)?).await
-    })
+    rest(
+        state.facade.response_replay(),
+        spec,
+        &headers,
+        auth,
+        |auth, _| async move {
+            run_acp_update_session(&state, &auth, &id, &required_body(&body)?).await
+        },
+    )
     .await
 }
 
@@ -1073,13 +1263,19 @@ pub(crate) async fn complete_checkout_session(
 ) -> Response {
     let spec = Rest {
         operation: "complete_checkout_session",
-        needs_key: true,
+        keyed: Some(fingerprint(&id, &body)),
         success: StatusCode::OK,
     };
-    rest(spec, &headers, auth, |auth, key| async move {
-        let key = key.unwrap_or_default();
-        run_acp_complete_session(&state, &auth, &id, key, &required_body(&body)?).await
-    })
+    rest(
+        state.facade.response_replay(),
+        spec,
+        &headers,
+        auth,
+        |auth, key| async move {
+            let key = key.unwrap_or_default();
+            run_acp_complete_session(&state, &auth, &id, key, &required_body(&body)?).await
+        },
+    )
     .await
 }
 
@@ -1093,12 +1289,18 @@ pub(crate) async fn cancel_checkout_session(
 ) -> Response {
     let spec = Rest {
         operation: "cancel_checkout_session",
-        needs_key: true,
+        keyed: Some(fingerprint(&id, &body)),
         success: StatusCode::OK,
     };
-    rest(spec, &headers, auth, |auth, _| async move {
-        run_acp_cancel_session(&state, &auth, &id, json_body(&body)?.as_ref()).await
-    })
+    rest(
+        state.facade.response_replay(),
+        spec,
+        &headers,
+        auth,
+        |auth, _| async move {
+            run_acp_cancel_session(&state, &auth, &id, json_body(&body)?.as_ref()).await
+        },
+    )
     .await
 }
 
@@ -1111,12 +1313,16 @@ pub(crate) async fn create_cart(
 ) -> Response {
     let spec = Rest {
         operation: "create_cart",
-        needs_key: true,
+        keyed: Some(fingerprint("", &body)),
         success: StatusCode::CREATED,
     };
-    rest(spec, &headers, auth, |auth, _| async move {
-        run_acp_create_cart(&state, &auth, &required_body(&body)?).await
-    })
+    rest(
+        state.facade.response_replay(),
+        spec,
+        &headers,
+        auth,
+        |auth, _| async move { run_acp_create_cart(&state, &auth, &required_body(&body)?).await },
+    )
     .await
 }
 
@@ -1129,12 +1335,16 @@ pub(crate) async fn get_cart(
 ) -> Response {
     let spec = Rest {
         operation: "get_cart",
-        needs_key: false,
+        keyed: None,
         success: StatusCode::OK,
     };
-    rest(spec, &headers, auth, |auth, _| async move {
-        run_acp_get_cart(&state, &auth, &id).await
-    })
+    rest(
+        state.facade.response_replay(),
+        spec,
+        &headers,
+        auth,
+        |auth, _| async move { run_acp_get_cart(&state, &auth, &id).await },
+    )
     .await
 }
 
@@ -1148,10 +1358,10 @@ pub(crate) async fn update_cart(
 ) -> Response {
     let spec = Rest {
         operation: "update_cart",
-        needs_key: true,
+        keyed: Some(fingerprint(&id, &body)),
         success: StatusCode::OK,
     };
-    rest(spec, &headers, auth, |auth, _| async move {
+    rest(state.facade.response_replay(), spec, &headers, auth, |auth, _| async move {
         run_acp_update_cart(&state, &auth, &id, &required_body(&body)?).await
     })
     .await
@@ -1166,11 +1376,90 @@ pub(crate) async fn cancel_cart(
 ) -> Response {
     let spec = Rest {
         operation: "cancel_cart",
-        needs_key: true,
+        keyed: Some(fingerprint(&id, &Bytes::new())),
         success: StatusCode::OK,
     };
-    rest(spec, &headers, auth, |auth, _| async move {
-        run_acp_cancel_cart(&state, &auth, &id).await
-    })
+    rest(
+        state.facade.response_replay(),
+        spec,
+        &headers,
+        auth,
+        |auth, _| async move { run_acp_cancel_cart(&state, &auth, &id).await },
+    )
     .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use orchestrator_runtime::InMemoryResponseReplayStore;
+
+    fn headers(key: &str) -> HeaderMap {
+        let mut headers = HeaderMap::new();
+        headers.insert("api-version", HeaderValue::from_static(ACP_API_VERSION));
+        headers.insert(IDEMPOTENCY_KEY, HeaderValue::from_str(key).unwrap());
+        headers
+    }
+
+    fn caller() -> Result<AuthContextExtractor, ApiError> {
+        Ok(AuthContextExtractor(AuthContext {
+            caller_id: "caller".to_string(),
+            tenant_id: "tenant".to_string(),
+            scopes: Vec::new(),
+        }))
+    }
+
+    fn spec(fingerprint: &str) -> Rest {
+        Rest {
+            operation: "create_checkout_session",
+            keyed: Some(fingerprint.to_string()),
+            success: StatusCode::CREATED,
+        }
+    }
+
+    /// A retry that arrives while the first request still runs.
+    #[tokio::test]
+    async fn a_key_still_in_flight_is_409_with_retry_after() {
+        let store = Arc::new(InMemoryResponseReplayStore::default());
+        let later = jiff::Timestamp::now().as_second() + 60;
+        let replay_key = "acp-rest\u{1f}tenant\u{1f}create_checkout_session\u{1f}k";
+        assert!(store
+            .claim(replay_key, "first", later)
+            .await
+            .unwrap()
+            .is_none());
+
+        let ran = std::sync::atomic::AtomicBool::new(false);
+        let response = rest(
+            store.clone(),
+            spec("first"),
+            &headers("k"),
+            caller(),
+            |_, _| async {
+                ran.store(true, std::sync::atomic::Ordering::SeqCst);
+                Ok(json!({}))
+            },
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::CONFLICT);
+        assert_eq!(response.headers()[RETRY_AFTER], "1");
+        assert!(
+            !ran.load(std::sync::atomic::Ordering::SeqCst),
+            "not run twice"
+        );
+
+        let other = rest(
+            store,
+            spec("second"),
+            &headers("k"),
+            caller(),
+            |_, _| async { Ok(json!({})) },
+        )
+        .await;
+        assert_eq!(
+            other.status(),
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "another request under a key in flight is a conflict, not a wait"
+        );
+    }
 }

@@ -502,3 +502,233 @@ async fn rest_calls_are_counted_timed_and_errors_labelled_by_code() {
         assert!(metrics.contains(line), "missing {line}\n{metrics}");
     }
 }
+
+// --- Idempotency-Key replay -------------------------------------------------
+
+fn replayed(response: &TestResponse) -> Option<String> {
+    response
+        .maybe_header("idempotent-replayed")
+        .map(|v| v.to_str().unwrap().to_string())
+}
+
+#[tokio::test]
+async fn a_retried_create_replays_the_first_session() {
+    let server = server();
+    let key = new_key();
+    let send = || {
+        acp(server.post("/api/v1/acp/checkout_sessions"), Some(&key)).json(&create_body(&["SKU-1"]))
+    };
+    let first = send().await;
+    first.assert_status(StatusCode::CREATED);
+    assert_eq!(replayed(&first), None);
+    let retry = send().await;
+    retry.assert_status(StatusCode::CREATED);
+    assert_eq!(replayed(&retry).as_deref(), Some("true"));
+    assert_eq!(retry.header("idempotency-key"), key.as_str());
+    assert_eq!(
+        retry.json::<Value>(),
+        first.json::<Value>(),
+        "same key, same session"
+    );
+}
+
+#[tokio::test]
+async fn a_key_reused_with_a_different_request_is_a_conflict() {
+    let server = server();
+    let key = new_key();
+    acp(server.post("/api/v1/acp/checkout_sessions"), Some(&key))
+        .json(&create_body(&["SKU-1"]))
+        .await
+        .assert_status(StatusCode::CREATED);
+    let other_body = acp(server.post("/api/v1/acp/checkout_sessions"), Some(&key))
+        .json(&create_body(&["SKU-2"]))
+        .await;
+    assert_acp_error(
+        &other_body,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "idempotency_conflict",
+    );
+
+    // Same endpoint, another session: the request differs too.
+    let a = create_session(&server, &["SKU-1"]).await;
+    let b = create_session(&server, &["SKU-1"]).await;
+    let update_key = new_key();
+    let update = |id: &str| {
+        acp(
+            server.post(&format!("/api/v1/acp/checkout_sessions/{id}")),
+            Some(&update_key),
+        )
+        .json(&json!({ "line_items": [{ "id": "SKU-2" }] }))
+    };
+    update(a["id"].as_str().unwrap()).await.assert_status_ok();
+    assert_acp_error(
+        &update(b["id"].as_str().unwrap()).await,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "idempotency_conflict",
+    );
+}
+
+#[tokio::test]
+async fn keys_are_scoped_to_the_endpoint_and_the_caller() {
+    let server = two_tenant_server();
+    let key = new_key();
+    let as_tenant = |request: TestRequest, token: &str| {
+        header(
+            acp(request, Some(&key)),
+            "authorization",
+            &format!("Bearer {token}"),
+        )
+    };
+    let a = as_tenant(server.post("/api/v1/acp/checkout_sessions"), "token-a")
+        .json(&create_body(&["SKU-1"]))
+        .await;
+    a.assert_status(StatusCode::CREATED);
+    let b = as_tenant(server.post("/api/v1/acp/checkout_sessions"), "token-b")
+        .json(&create_body(&["SKU-1"]))
+        .await;
+    b.assert_status(StatusCode::CREATED);
+    assert_eq!(replayed(&b), None, "another caller's key is not replayed");
+    assert_ne!(a.json::<Value>()["id"], b.json::<Value>()["id"]);
+
+    let cart = as_tenant(server.post("/api/v1/acp/carts"), "token-a")
+        .json(&json!({ "line_items": [{ "id": "SKU-1" }] }))
+        .await;
+    cart.assert_status(StatusCode::CREATED);
+    assert_eq!(
+        replayed(&cart),
+        None,
+        "another endpoint's key is not replayed"
+    );
+}
+
+#[tokio::test]
+async fn a_failed_request_does_not_spend_its_key() {
+    let server = server();
+    let key = new_key();
+    let refused = acp(server.post("/api/v1/acp/checkout_sessions"), Some(&key))
+        .json(&json!({ "line_items": "not a list" }))
+        .await;
+    refused.assert_status(StatusCode::BAD_REQUEST);
+    let fixed = acp(server.post("/api/v1/acp/checkout_sessions"), Some(&key))
+        .json(&create_body(&["SKU-1"]))
+        .await;
+    fixed.assert_status(StatusCode::CREATED);
+    assert_eq!(replayed(&fixed), None);
+}
+
+#[tokio::test]
+async fn retried_update_and_cancel_replay_instead_of_running_again() {
+    let server = server();
+    let created = create_session(&server, &["SKU-1"]).await;
+    let id = created["id"].as_str().unwrap();
+
+    let update_key = new_key();
+    let update = || {
+        acp(
+            server.post(&format!("/api/v1/acp/checkout_sessions/{id}")),
+            Some(&update_key),
+        )
+        .json(&json!({ "line_items": [{ "id": "SKU-2" }] }))
+    };
+    let first = update().await;
+    first.assert_status_ok();
+    let retry = update().await;
+    retry.assert_status_ok();
+    assert_eq!(replayed(&retry).as_deref(), Some("true"));
+    assert_eq!(retry.json::<Value>(), first.json::<Value>());
+
+    let cancel_key = new_key();
+    let cancel = || {
+        acp(
+            server.post(&format!("/api/v1/acp/checkout_sessions/{id}/cancel")),
+            Some(&cancel_key),
+        )
+    };
+    cancel().await.assert_status_ok();
+    let retry = cancel().await;
+    retry.assert_status_ok();
+    assert_eq!(replayed(&retry).as_deref(), Some("true"));
+    assert_eq!(retry.json::<Value>()["status"], "canceled");
+}
+
+#[tokio::test]
+async fn a_retried_complete_is_marked_replayed() {
+    let server = server();
+    let created = create_session(&server, &["SKU-1"]).await;
+    let id = created["id"].as_str().unwrap();
+    let key = new_key();
+    let complete = || {
+        acp(
+            server.post(&format!("/api/v1/acp/checkout_sessions/{id}/complete")),
+            Some(&key),
+        )
+        .json(&complete_body())
+    };
+    let first = complete().await;
+    first.assert_status_ok();
+    assert_eq!(replayed(&first), None);
+    let retry = complete().await;
+    retry.assert_status_ok();
+    assert_eq!(replayed(&retry).as_deref(), Some("true"));
+    assert_eq!(retry.json::<Value>(), first.json::<Value>());
+}
+
+#[tokio::test]
+async fn retried_cart_operations_replay() {
+    let server = server();
+    let key = new_key();
+    let create = || {
+        acp(server.post("/api/v1/acp/carts"), Some(&key))
+            .json(&json!({ "line_items": [{ "id": "SKU-1" }] }))
+    };
+    let first = create().await;
+    first.assert_status(StatusCode::CREATED);
+    let retry = create().await;
+    retry.assert_status(StatusCode::CREATED);
+    assert_eq!(replayed(&retry).as_deref(), Some("true"));
+    let cart: Value = first.json();
+    assert_eq!(retry.json::<Value>()["id"], cart["id"]);
+    let id = cart["id"].as_str().unwrap();
+
+    let update_key = new_key();
+    for attempt in 0..2 {
+        let updated = acp(
+            server.put(&format!("/api/v1/acp/carts/{id}")),
+            Some(&update_key),
+        )
+        .json(&json!({ "line_items": [{ "id": "SKU-2" }] }))
+        .await;
+        updated.assert_status_ok();
+        assert_eq!(replayed(&updated).is_some(), attempt == 1);
+    }
+
+    let cancel_key = new_key();
+    for attempt in 0..2 {
+        let canceled = acp(
+            server.post(&format!("/api/v1/acp/carts/{id}/cancel")),
+            Some(&cancel_key),
+        )
+        .await;
+        canceled.assert_status_ok();
+        assert_eq!(replayed(&canceled).is_some(), attempt == 1);
+    }
+}
+
+#[tokio::test]
+async fn replays_and_conflicts_are_counted() {
+    let server = server();
+    let key = new_key();
+    for items in [["SKU-1"], ["SKU-1"], ["SKU-2"]] {
+        acp(server.post("/api/v1/acp/checkout_sessions"), Some(&key))
+            .json(&create_body(&items))
+            .await;
+    }
+    let metrics = server.get("/metrics").await.text();
+    for line in [
+        r#"orchestrator_events_total{name="acp_rest_idempotent_replay_total"}"#,
+        r#"orchestrator_events_total{name="acp_rest_idempotency_conflict_total"}"#,
+        r#"orchestrator_operation_calls_total{operation="acp_rest_create_checkout_session",status="idempotency_conflict"}"#,
+    ] {
+        assert!(metrics.contains(line), "missing {line}\n{metrics}");
+    }
+}

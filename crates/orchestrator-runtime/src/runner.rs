@@ -13,6 +13,7 @@ use crate::payment_state::{
     InMemoryPaymentStateStore, PaymentMismatch, PaymentStateStore, ReconciliationReport,
 };
 use crate::persistence;
+use crate::replay::{InMemoryResponseReplayStore, ResponseReplayStore};
 use crate::store_error::StoreError;
 use crate::store_traits::{OutboxDeliverer, *};
 use crate::webhooks::{InMemoryWebhookStore, WebhookRegistration, WebhookStore};
@@ -125,6 +126,8 @@ pub struct Runner {
     mandate_dedupe_store: Arc<dyn MandateDedupeStore>,
     webhook_store: Arc<dyn WebhookStore>,
     authentication_store: Arc<dyn CheckoutAuthenticationStore>,
+    /// Stored responses for `Idempotency-Key` replay at the API edge.
+    response_replay: Arc<dyn ResponseReplayStore>,
     /// How long a checkout may wait on 3DS2 authentication before it times out.
     authentication_ttl: Duration,
     policy: PolicyEngine,
@@ -152,6 +155,7 @@ impl Runner {
             Arc::new(InMemoryMandateDedupeStore::default()),
             Arc::new(InMemoryWebhookStore::default()),
             Arc::new(InMemoryCheckoutAuthenticationStore::default()),
+            Arc::new(InMemoryResponseReplayStore::default()),
             None,
         )
     }
@@ -189,6 +193,7 @@ impl Runner {
             mandate_dedupe_store: stores.mandate_dedupe_store(),
             webhook_store: stores.webhook_store(),
             authentication_store: stores.authentication_store(),
+            response_replay: stores.response_replay(),
             authentication_ttl: DEFAULT_AUTHENTICATION_TTL,
             policy,
             outbox_deliverer: None,
@@ -216,6 +221,7 @@ impl Runner {
             mandate_dedupe_store: stores.mandate_dedupe_store(),
             webhook_store: stores.webhook_store(),
             authentication_store: stores.authentication_store(),
+            response_replay: stores.response_replay(),
             authentication_ttl: DEFAULT_AUTHENTICATION_TTL,
             policy,
             outbox_deliverer: None,
@@ -238,6 +244,7 @@ impl Runner {
         mandate_dedupe_store: Arc<dyn MandateDedupeStore>,
         webhook_store: Arc<dyn WebhookStore>,
         authentication_store: Arc<dyn CheckoutAuthenticationStore>,
+        response_replay: Arc<dyn ResponseReplayStore>,
         outbox_deliverer: Option<Arc<dyn OutboxDeliverer>>,
     ) -> Self {
         Self {
@@ -254,10 +261,16 @@ impl Runner {
             mandate_dedupe_store,
             webhook_store,
             authentication_store,
+            response_replay,
             authentication_ttl: DEFAULT_AUTHENTICATION_TTL,
             policy,
             outbox_deliverer,
         }
+    }
+
+    /// The store that keeps responses for `Idempotency-Key` replay.
+    pub fn response_replay(&self) -> Arc<dyn ResponseReplayStore> {
+        Arc::clone(&self.response_replay)
     }
 
     pub async fn dispatch_cart_command(

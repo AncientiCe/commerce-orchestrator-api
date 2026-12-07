@@ -359,6 +359,13 @@ impl OrchestratorFacade {
             .await
     }
 
+    /// The store that keeps API responses for `Idempotency-Key` replay: in
+    /// memory, in the persistence directory, or in Postgres, like the runner's
+    /// other stores.
+    pub fn response_replay(&self) -> Arc<dyn orchestrator_runtime::ResponseReplayStore> {
+        self.runner.response_replay()
+    }
+
     /// Where the 3DS2 checkout of `cart_id` stands for `tenant_id`. A paused
     /// checkout is resumed first when the payment provider reports the
     /// authentication finished, so reading it is how UCP platforms (which poll

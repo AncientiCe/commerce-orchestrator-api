@@ -187,6 +187,25 @@ Checkout is keyed on `(tenant_id, merchant_id, idempotency_key)`.
 
 With PostgreSQL persistence the claim is a row in the database, so it holds across replicas.
 
+### ACP REST responses
+
+ACP REST adds a second layer in front of these operations: create, update, complete and cancel of checkout sessions and carts each run once per `Idempotency-Key`. The response, not just the checkout result, is stored in the runner's response replay store for 24 hours, keyed on tenant, operation and key, with a SHA-256 of the request (path id and canonical JSON body) to tell a retry from a reused key.
+
+```mermaid
+flowchart TD
+    A[Keyed ACP REST request] --> B{Claim tenant + operation + key}
+    B -- claimed --> C[Run the operation]
+    C -- success --> D[Store status and body]
+    C -- failure, or 3DS2 pending --> E[Release the key]
+    D --> F[Answer]
+    E --> F
+    B -- held, different request --> G[422 idempotency_conflict]
+    B -- held, still running --> H[409 idempotency_in_flight<br/>Retry-After: 1]
+    B -- held, stored --> I[Stored response<br/>Idempotent-Replayed: true]
+```
+
+Complete still goes through the checkout key underneath, so a key spent on another session's complete stays a conflict there as well.
+
 ## Outbox, dead-letter and inbox
 
 Side effects that leave the system, such as webhooks to subscribers, never happen inline with checkout. Checkout writes an `order.created` message to the outbox in the same flow that records the order, and a background processor delivers it.

@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Upgrading
+
+1. **PostgreSQL:** run the migration Job before rolling the new image. Migration `0014_response_replay` stores ACP REST responses for `Idempotency-Key` replay.
+
+### Added
+
+- **ACP REST idempotent replay.** Create, update, complete and cancel of checkout sessions and carts now run once per `Idempotency-Key`, scoped to the caller's tenant and the operation. A retry with the same request gets the stored response with `Idempotent-Replayed: true`; the same key with another request is `422 idempotency_conflict`; a retry while the first is still running is `409 idempotency_in_flight` with `Retry-After`. Failed requests do not spend their key. Responses are kept 24 hours in memory, in `PERSISTENCE_PATH` (`response_replay.json`) or in Postgres, so replicas share them. New counters: `acp_rest_idempotent_replay_total`, `acp_rest_idempotency_conflict_total`, `acp_rest_idempotency_in_flight_total`.
+
+### Fixed
+
+- **A retried ACP create no longer makes a second checkout session or cart**, and a retried cancel answers with the canceled session instead of `405`.
+
+### Security
+
+- **serde_json 1.0.157** fixes RUSTSEC-2026-0649 (`RawValue` from a map skipped JSON validation) and RUSTSEC-2026-0650 (stack overflow parsing a `Value` from untrusted input), both published 2026-12-06.
+
 ## [0.13.0] - 2026-12-01
 
 One checkout, every agent transport. UCP now runs over MCP and A2A as well as REST, ACP runs over MCP, A2A gains streaming and a JSON-RPC binding, and every MCP endpoint follows the `2026-07-28` Streamable HTTP rules. UCP platforms can be negotiated against their own profiles, checkouts can pause for 3DS2 step-up (UCP `actions[]` and ACP delegated authentication), and MPP payments work over MCP. The release also ships a multi-arch image on GHCR, a Helm chart, MCP Registry metadata and a documentation site at <https://ancientice.github.io/commerce-orchestrator-api/>. ACP REST moves to the exact `2026-04-17` bodies, which is breaking for ACP REST clients. Protocol targets are unchanged: UCP `2026-08-25`, A2A `1.0`, MCP `2026-07-28`, ACP `2026-04-17`, AP2 `0.2`.

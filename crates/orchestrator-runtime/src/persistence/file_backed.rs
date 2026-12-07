@@ -15,6 +15,10 @@ use crate::events::CartStreamEvent;
 use crate::idempotency::{IdempotencyKey, IdempotencyState};
 use crate::inventory::{ReservationRecord, ReservationState};
 use crate::payment_state::PaymentStateStore;
+use crate::replay::{
+    claim_in, completed_record, release_in, ReplayedResponse, ResponseReplayRecord,
+    ResponseReplayState, ResponseReplayStore,
+};
 use crate::store_error::StoreError;
 use crate::store_traits::*;
 use crate::webhooks::{WebhookRegistration, WebhookStore};
@@ -65,6 +69,7 @@ pub struct PersistentStores {
     mandate_dedupe_store: std::sync::Arc<dyn MandateDedupeStore>,
     webhook_store: std::sync::Arc<dyn WebhookStore>,
     authentication_store: std::sync::Arc<dyn CheckoutAuthenticationStore>,
+    response_replay: std::sync::Arc<dyn ResponseReplayStore>,
 }
 
 impl PersistentStores {
@@ -104,6 +109,9 @@ impl PersistentStores {
     pub fn authentication_store(&self) -> std::sync::Arc<dyn CheckoutAuthenticationStore> {
         std::sync::Arc::clone(&self.authentication_store)
     }
+    pub fn response_replay(&self) -> std::sync::Arc<dyn ResponseReplayStore> {
+        std::sync::Arc::clone(&self.response_replay)
+    }
 }
 
 /// Open or create persistent stores at the given directory.
@@ -140,6 +148,9 @@ pub async fn open_persistent_stores(
         FileBackedCheckoutAuthenticationStore::open(base.join("checkout_authentication.json"))
             .await?,
     );
+    let response_replay: std::sync::Arc<dyn ResponseReplayStore> = std::sync::Arc::new(
+        FileBackedResponseReplayStore::open(base.join("response_replay.json")).await?,
+    );
     Ok(PersistentStores {
         base,
         event_store,
@@ -154,7 +165,70 @@ pub async fn open_persistent_stores(
         mandate_dedupe_store,
         webhook_store,
         authentication_store,
+        response_replay,
     })
+}
+
+// --- FileBackedResponseReplayStore ---
+
+#[derive(Clone)]
+struct FileBackedResponseReplayStore {
+    path: std::path::PathBuf,
+    records:
+        std::sync::Arc<tokio::sync::Mutex<std::collections::HashMap<String, ResponseReplayRecord>>>,
+}
+
+impl FileBackedResponseReplayStore {
+    async fn open(path: std::path::PathBuf) -> Result<Self, std::io::Error> {
+        let records = load_json::<std::collections::HashMap<String, ResponseReplayRecord>>(&path)
+            .await
+            .unwrap_or_default();
+        Ok(Self {
+            path,
+            records: std::sync::Arc::new(tokio::sync::Mutex::new(records)),
+        })
+    }
+}
+
+#[async_trait]
+impl ResponseReplayStore for FileBackedResponseReplayStore {
+    async fn claim(
+        &self,
+        key: &str,
+        fingerprint: &str,
+        expires_at: i64,
+    ) -> Result<Option<ResponseReplayState>, StoreError> {
+        let mut records = self.records.lock().await;
+        let held = claim_in(&mut records, key, fingerprint, expires_at);
+        if held.is_none() {
+            save_json(&self.path, &*records).await?;
+        }
+        Ok(held)
+    }
+
+    async fn complete(
+        &self,
+        key: &str,
+        fingerprint: &str,
+        response: ReplayedResponse,
+        expires_at: i64,
+    ) -> Result<(), StoreError> {
+        let mut records = self.records.lock().await;
+        records.insert(
+            key.to_string(),
+            completed_record(fingerprint, response, expires_at),
+        );
+        save_json(&self.path, &*records).await?;
+        Ok(())
+    }
+
+    async fn release(&self, key: &str) -> Result<(), StoreError> {
+        let mut records = self.records.lock().await;
+        if release_in(&mut records, key) {
+            save_json(&self.path, &*records).await?;
+        }
+        Ok(())
+    }
 }
 
 // --- FileBackedCheckoutAuthenticationStore ---
