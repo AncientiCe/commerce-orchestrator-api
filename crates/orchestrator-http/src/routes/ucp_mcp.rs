@@ -38,7 +38,9 @@ use super::v1::{
     run_ucp_get_order, run_ucp_update_cart, run_ucp_update_checkout,
 };
 use crate::auth::AuthContextExtractor;
-use crate::dto::{UcpCartRequestDto, UcpCartResponseDto, UcpEnvelopeDto};
+use crate::dto::{
+    UcpCartRequestDto, UcpCartResponseDto, UcpCreateCheckoutRequestDto, UcpEnvelopeDto,
+};
 use crate::error::ApiError;
 use crate::mcp_transport;
 use crate::state::AppState;
@@ -555,7 +557,11 @@ async fn run_operation(
 
     let payload = match tool.name.as_str() {
         "create_checkout" => {
-            to_value(run_ucp_create_checkout(state, auth, body("checkout")?).await?)
+            let checkout = serde_json::from_value::<UcpCreateCheckoutRequestDto>(
+                arguments["checkout"].clone(),
+            )
+            .map_err(|e| Failure::InvalidParams(format!("checkout: {e}")))?;
+            to_value(run_ucp_create_checkout(state, auth, checkout).await?)
         }
         "get_checkout" => {
             let id = existing_id(id()?)?;

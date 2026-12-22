@@ -11,6 +11,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Dependencies refreshed.** `ecdsa`, `pin-project-lite`, `serde`, `serde_core` and `serde_derive` move off versions that were yanked from crates.io.
 
+### Fixed
+
+- **UCP Create Checkout honours `cart_id`.** It was ignored on every binding: a request with `cart_id` and empty `line_items`, the UCP specification's own example, got a new empty checkout, and one with `cart_id` alone was refused for a missing `currency`. The checkout is now the cart's, overlapping fields are ignored, and converting a cart again returns its existing checkout, over REST, MCP and A2A. New counters: `ucp_checkout_from_cart_total`, `ucp_checkout_from_cart_existing_total`.
+
 ## [0.14.0] - 2026-12-07
 
 Retries are safe across replicas, and catalog search pages and filters. ACP REST answers a retried request with its first response, as ACP `2026-04-17` specifies, and UCP A2A replays a retried `messageId` from any replica; both use a new response replay store in memory, on disk or in Postgres. UCP catalog search applies `filters` and cursor `pagination`, an unknown catalog item is now "not found" instead of a server error, and a catalog outage is reported as one. Protocol targets are unchanged: UCP `2026-08-25`, A2A `1.0`, MCP `2026-07-28`, ACP `2026-04-17`, AP2 `0.2`.

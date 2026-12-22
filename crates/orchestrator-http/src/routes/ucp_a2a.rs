@@ -34,7 +34,10 @@ use super::v1::{
     load_ucp_cart, run_ucp_cancel_checkout, run_ucp_complete_checkout, run_ucp_create_checkout,
     run_ucp_get_checkout, run_ucp_update_checkout,
 };
-use crate::dto::{UcpCartItemRefDto, UcpCartLineRequestDto, UcpCartRequestDto, UcpCartResponseDto};
+use crate::dto::{
+    UcpCartItemRefDto, UcpCartLineRequestDto, UcpCartRequestDto, UcpCartResponseDto,
+    UcpCreateCheckoutRequestDto,
+};
 use crate::error::ApiError;
 use crate::state::AppState;
 
@@ -373,7 +376,9 @@ fn to_value<T: serde::Serialize>(value: T) -> Value {
 }
 
 /// The `a2a.ucp.checkout` body of create and update.
-fn checkout_body(merged: &Map<String, Value>) -> Result<UcpCartRequestDto, Failure> {
+fn checkout_body<T: serde::de::DeserializeOwned>(
+    merged: &Map<String, Value>,
+) -> Result<T, Failure> {
     let body = merged
         .get(CHECKOUT_KEY)
         .ok_or_else(|| Failure::invalid(format!("{CHECKOUT_KEY} is required")))?;
@@ -457,14 +462,14 @@ async fn add_to_checkout(
             )
         })?,
     };
-    let body = UcpCartRequestDto {
+    let body = UcpCreateCheckoutRequestDto::Inline(UcpCartRequestDto {
         merchant_id: merged
             .get("merchant_id")
             .and_then(Value::as_str)
             .map(str::to_string),
         currency,
         line_items: vec![new_line],
-    };
+    });
     Ok(to_value(run_ucp_create_checkout(state, auth, body).await?))
 }
 

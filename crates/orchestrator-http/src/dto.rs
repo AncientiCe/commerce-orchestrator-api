@@ -722,6 +722,29 @@ pub struct UcpCartRequestDto {
     pub line_items: Vec<UcpCartLineRequestDto>,
 }
 
+/// UCP Create Checkout body: an existing cart by `cart_id`, or a cart's contents.
+#[derive(Debug, Clone)]
+pub enum UcpCreateCheckoutRequestDto {
+    /// `cart_id` was sent. UCP has the cart's contents win, so whatever else
+    /// the body carries is not read.
+    FromCart(String),
+    Inline(UcpCartRequestDto),
+}
+
+impl<'de> Deserialize<'de> for UcpCreateCheckoutRequestDto {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        use serde::de::Error;
+        let body = serde_json::Value::deserialize(deserializer)?;
+        match body.get("cart_id") {
+            None | Some(serde_json::Value::Null) => serde_json::from_value(body)
+                .map(Self::Inline)
+                .map_err(D::Error::custom),
+            Some(serde_json::Value::String(id)) => Ok(Self::FromCart(id.clone())),
+            Some(_) => Err(D::Error::custom("cart_id must be a string")),
+        }
+    }
+}
+
 /// UCP `item` on a line: what is being bought and its unit price.
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct UcpLineItemDto {

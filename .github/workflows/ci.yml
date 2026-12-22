@@ -36,6 +36,7 @@ jobs:
           cargo test -p orchestrator-http --test ucp_response_schema_test
           cargo test -p orchestrator-http --test ucp_rest_binding_test
           cargo test -p orchestrator-http --test ucp_mcp_binding_test
+          cargo test -p orchestrator-http --test ucp_cart_conversion_test
           cargo test -p orchestrator-http --test ucp_catalog_search_test
           cargo test -p orchestrator-http --test catalog_errors_test
           cargo test -p orchestrator-http --test ucp_negotiation_test

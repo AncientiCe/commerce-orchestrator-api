@@ -342,7 +342,7 @@ sequenceDiagram
 
 | Tool | Arguments | Result |
 |---|---|---|
-| `create_checkout` | `meta`, `checkout` (`currency`, `line_items[]`; optional `merchant_id`, see below) | Checkout (`ready_for_complete` when it has lines) |
+| `create_checkout` | `meta`, `checkout` (`currency`, `line_items[]`; optional `merchant_id`, see below), or `checkout.cart_id` to [convert a cart](consumption-guide.md#converting-a-cart-to-a-checkout-ucp) | Checkout (`ready_for_complete` when it has lines) |
 | `get_checkout` | `meta`, `id` | Checkout |
 | `update_checkout` | `meta`, `id`, `checkout` (full replacement of `line_items[]`; lines keep their `id`) | Checkout |
 | `complete_checkout` | `meta` with `idempotency-key`, `id`, `checkout.payment.instruments[0]` (`handler_id`, `credential.token`), optional `checkout.buyer` | Checkout with `status: completed` and `order { id, permalink_url }` |

@@ -104,7 +104,7 @@ Codes follow the UCP signatures specification:
 | `PUT` | `/api/v1/ucp/carts/:id` | UCP cart line replacement/update (alias `/ucp/cart/:id`). |
 | `POST` | `/api/v1/ucp/carts/:id/cancel` | UCP cart cancellation (alias `/ucp/cart/:id/cancel`). |
 | `POST` | `/api/v1/ucp/cart/:id/fulfillment` | UCP fulfillment extension (`dev.ucp.shopping.fulfillment`): quote shipping/pickup options for a destination, or select one. Returns the UCP cart envelope with `fulfillment` and `fulfillment_minor`. |
-| `POST` | `/api/v1/ucp/checkout-sessions` | UCP REST binding: checkout session create. The envelope's root capability is `dev.ucp.shopping.checkout`. `/api/v1/ucp/checkout` is the older alias. |
+| `POST` | `/api/v1/ucp/checkout-sessions` | UCP REST binding: checkout session create, from `line_items` or from an existing cart by [`cart_id`](#converting-a-cart-to-a-checkout-ucp). The envelope's root capability is `dev.ucp.shopping.checkout`. `/api/v1/ucp/checkout` is the older alias. |
 | `GET` | `/api/v1/ucp/checkout-sessions/:id` | UCP checkout session lookup (alias `/ucp/checkout/:id`). |
 | `PUT` | `/api/v1/ucp/checkout-sessions/:id` | UCP checkout session line update (alias `/ucp/checkout/:id`). |
 | `POST` | `/api/v1/ucp/checkout-sessions/:id/complete` | Complete UCP checkout (execute checkout) (alias `/ucp/checkout/:id/complete`). May answer `status: authentication_required`; see [3DS2 step-up](#3ds2-step-up-ucp-actions-and-acp-delegate-authentication). |
@@ -402,6 +402,24 @@ Only `authenticated` and `attempt_acknowledged` lead to an order (`completed`, w
 
 A pause expires after 15 minutes (`timed_out`). A cart changed while the buyer authenticates is not charged (`auth_failed`).
 
+### Converting a cart to a checkout (UCP)
+
+Send a cart's id as `cart_id` to Create Checkout. It works the same over REST, MCP (`checkout.cart_id`) and A2A (`a2a.ucp.checkout.cart_id`):
+
+```http
+POST /api/v1/ucp/checkout-sessions
+Content-Type: application/json
+
+{ "cart_id": "5f0c1c1e-6c0e-4a57-9d3b-0d7a3f7a9f10" }
+```
+
+- The checkout has the cart's merchant, currency, line items, discounts and fulfillment selection. Anything else in the body is ignored, as UCP `2026-08-25` requires, so `currency` is only needed without a `cart_id`.
+- The checkout keeps the cart's id: the two are one resource, and a change to the checkout shows on the cart.
+- Converting the same cart again returns its existing checkout, so a retry is safe.
+- An unknown cart is `404` (`not_found` over MCP and A2A). A canceled cart is `409 CART_CANCELED`, and one that already placed its order is `409 CHECKOUT_COMPLETED`.
+
+Counters: `ucp_checkout_from_cart_total` (conversions) and `ucp_checkout_from_cart_existing_total` (repeats answered with the existing checkout).
+
 ### Platform profile negotiation (UCP-Agent)
 
 UCP platforms name their own profile on every request: the `UCP-Agent` header on the REST binding, and `meta["ucp-agent"].profile` on the [MCP binding](mcp-binding.md#ucps-mcp-binding).
@@ -607,7 +625,7 @@ Send every request with `UCP-Agent: profile="https://…"` (required) and `X-A2A
 | `action` | DataPart fields | Does |
 |----------|-----------------|------|
 | `add_to_checkout` | `product_id`, `quantity` (default 1), optional `currency`, `merchant_id` | Adds the product to the context's checkout, or starts one |
-| `create_checkout` | `a2a.ucp.checkout`: `{currency, line_items[], merchant_id?}` | New checkout |
+| `create_checkout` | `a2a.ucp.checkout`: `{currency, line_items[], merchant_id?}` or `{cart_id}` | New checkout, or the cart's |
 | `get_checkout` | — | Reads the context's checkout |
 | `update_checkout` | `a2a.ucp.checkout` | Replaces the line items |
 | `cancel_checkout` | — | Cancels; cancelling again returns the cancelled checkout |

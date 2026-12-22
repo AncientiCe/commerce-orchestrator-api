@@ -9,9 +9,9 @@ use crate::dto::{
     ReplayDeadLetterRequestDto, ReplayDeadLetterResponseDto, TransactionResultDto,
     UcpCartRequestDto, UcpCartResponseDto, UcpCatalogLookupRequestDto, UcpCatalogProductRequestDto,
     UcpCatalogProductResponseDto, UcpCatalogProductsResponseDto, UcpCatalogSearchRequestDto,
-    UcpEmbeddedCheckoutLinkResponseDto, UcpEnvelopeDto, UcpFulfillmentSelectionRequestDto,
-    UcpMessageDto, UcpOrderResponseDto, WebhookRegistrationDto, WebhookRegistrationRequestDto,
-    WebhookUnregisterResponseDto,
+    UcpCreateCheckoutRequestDto, UcpEmbeddedCheckoutLinkResponseDto, UcpEnvelopeDto,
+    UcpFulfillmentSelectionRequestDto, UcpMessageDto, UcpOrderResponseDto, WebhookRegistrationDto,
+    WebhookRegistrationRequestDto, WebhookUnregisterResponseDto,
 };
 use crate::error::ApiError;
 use crate::state::AppState;
@@ -602,20 +602,44 @@ fn delegation_request(
 async fn ucp_create_checkout(
     AuthContextExtractor(auth): AuthContextExtractor,
     State(state): State<AppState>,
-    Json(req): Json<UcpCartRequestDto>,
+    Json(req): Json<UcpCreateCheckoutRequestDto>,
 ) -> Result<Json<UcpCartResponseDto>, ApiError> {
     run_ucp_create_checkout(&state, &auth, req).await.map(Json)
 }
 
-/// UCP Create Checkout: a cart with its lines, moved to checkout. Shared by the
-/// REST and MCP bindings.
+/// UCP Create Checkout: a cart moved to checkout, either the one `cart_id`
+/// names or a new one with the request's lines. Shared by the REST, MCP and A2A
+/// bindings.
+///
+/// A cart and its checkout are one resource with one id, so a cart has at most
+/// one checkout: converting it again returns that checkout.
 pub(crate) async fn run_ucp_create_checkout(
     state: &AppState,
     auth: &AuthContext,
-    req: UcpCartRequestDto,
+    req: UcpCreateCheckoutRequestDto,
 ) -> Result<UcpCartResponseDto, ApiError> {
-    let projection = create_cart_with_lines(state, auth, req).await?;
+    let from_cart = matches!(req, UcpCreateCheckoutRequestDto::FromCart(_));
+    let projection = match req {
+        UcpCreateCheckoutRequestDto::Inline(req) => {
+            create_cart_with_lines(state, auth, req).await?
+        }
+        UcpCreateCheckoutRequestDto::FromCart(id) => {
+            // Cart ids are UUIDs, so any other id names no cart.
+            if Uuid::from_str(&id).is_err() {
+                return Err(ApiError::NotFound(format!("no cart {id}")));
+            }
+            let cart = load_ucp_cart(state, auth, &id).await?;
+            if cart.status == CartStatus::CheckoutReady {
+                orchestrator_observability::incr("ucp_checkout_from_cart_existing_total");
+                return run_ucp_get_checkout(state, auth, &id).await;
+            }
+            cart
+        }
+    };
     let projection = start_ucp_checkout(state, auth, projection).await?;
+    if from_cart {
+        orchestrator_observability::incr("ucp_checkout_from_cart_total");
+    }
     orchestrator_observability::incr("ucp_checkout_create_total");
     Ok(UcpCartResponseDto::from(projection).into_checkout(&state.payment_handlers))
 }
