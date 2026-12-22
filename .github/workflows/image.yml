@@ -205,3 +205,15 @@ jobs:
         env:
           VERSION: ${{ steps.version.outputs.version }}
           DIGEST: ${{ steps.index.outputs.digest }}
+
+  # Older tags published by hand do not touch the registry listing.
+  registry:
+    name: MCP registry
+    if: github.event_name == 'push'
+    needs: [publish]
+    permissions:
+      contents: read
+      id-token: write
+    uses: ./.github/workflows/mcp-registry.yml
+    with:
+      tag: ${{ github.ref_name }}

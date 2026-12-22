@@ -289,6 +289,8 @@ Requests refused by the [Streamable HTTP rules](#streamable-http-rules), on any 
 
 The registry lists the transport as `streamable-http`: one `POST`, one `application/json` response, and `405` for `GET` and `DELETE`, following the [Streamable HTTP rules](#streamable-http-rules). The OCI package lists `MCP_ALLOWED_ORIGINS` for clients that run in a browser.
 
+Every release publishes this file to the registry with the `MCP registry` GitHub workflow, after the image it points to.
+
 ## UCP's MCP binding
 
 UCP defines its own MCP transport for the shopping service ([`services/shopping/mcp.openrpc.json`](https://ucp.dev/2026-08-25/services/shopping/mcp.openrpc.json)). The orchestrator serves it on a separate endpoint:
