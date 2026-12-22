@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.14.1] - 2026-12-23
+
+UCP platforms can turn a cart into a checkout by `cart_id`. Create Checkout ignored it before, on every binding. Protocol targets are unchanged: UCP `2026-08-25`, A2A `1.0`, MCP `2026-07-28`, ACP `2026-04-17`, AP2 `0.2`.
+
+### Upgrading
+
+1. **From 0.14.0:** no migration, configuration or provider contract changes. Pull `ghcr.io/ancientice/commerce-orchestrator-api:0.14.1`.
+2. **UCP clients that already send `cart_id`:** the checkout now has that cart's id and contents, not a new checkout built from the request's `line_items`.
+
 ### Changed
 
 - **Dependencies refreshed.** `ecdsa`, `pin-project-lite`, `serde`, `serde_core` and `serde_derive` move off versions that were yanked from crates.io.
@@ -420,6 +429,7 @@ Recorded in the [conformance matrix](https://github.com/AncientiCe/commerce-orch
 
 - File-backed persistence is directory-based JSON; not suitable for high concurrency without external locking.
 
+[0.14.1]: https://github.com/AncientiCe/commerce-orchestrator-api/releases/tag/v0.14.1
 [0.14.0]: https://github.com/AncientiCe/commerce-orchestrator-api/releases/tag/v0.14.0
 [0.13.0]: https://github.com/AncientiCe/commerce-orchestrator-api/releases/tag/v0.13.0
 [0.12.0]: https://github.com/AncientiCe/commerce-orchestrator-api/releases/tag/v0.12.0
