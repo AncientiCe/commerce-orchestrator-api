@@ -23,7 +23,7 @@ class Page(HTMLParser):
         super().__init__()
         self.refs, self.ids, self.ld, self.specs = [], [], [], []
         self.meta, self.links, self.title = {}, {}, ""
-        self.h1, self.problems = 0, []
+        self.h1, self.problems, self.shots = 0, [], []
         self._into = None
 
     def handle_starttag(self, tag, attrs):
@@ -31,6 +31,8 @@ class Page(HTMLParser):
         self._into = None
         if a.get("id"):
             self.ids.append(a["id"])
+        if "data-shot" in a:
+            self.shots.append(a["data-shot"])
         for key in ("href", "src"):
             if a.get(key):
                 self.refs.append(a[key])
@@ -105,6 +107,17 @@ def check_versions(page):
             yield f"protocol version {spec} is not in the README table"
 
 
+def check_shots(page):
+    """Every section names a camera shot; the scene cannot start without it."""
+    scene = (ROOT / "assets" / "harbour.js").read_text(encoding="utf-8")
+    known = set(re.findall(r"^  (\w+): \{ \.\.\.REST", scene, re.M)) | set(re.findall(r'\["(\w+)", "#', scene))
+    if not page.shots:
+        yield "no sections with data-shot"
+    for shot in page.shots:
+        if shot not in known:
+            yield f"data-shot {shot!r} is not in harbour.js"
+
+
 def check_page(file):
     rel = file.relative_to(ROOT).as_posix()
     page = Page()
@@ -131,6 +144,7 @@ def check_page(file):
             yield f"missing {tag}"
     if rel == "index.html":
         yield from check_versions(page)
+        yield from check_shots(page)
 
 
 def main():

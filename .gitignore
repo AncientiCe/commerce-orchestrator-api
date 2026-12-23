@@ -34,3 +34,6 @@ Desktop.ini
 
 # --- impact index cache ---
 .impact/
+
+# --- Website tooling ---
+node_modules/

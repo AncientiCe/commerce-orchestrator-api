@@ -1,10 +1,13 @@
 # Website
 
-The product site for Commerce Orchestrator, meant for <https://commerce.icegaming.org>. It is static, with no build step, no dependencies and no third-party requests. The guides stay on the [docs site](https://ancientice.github.io/commerce-orchestrator-api/).
+The product site for Commerce Orchestrator, meant for <https://commerce.icegaming.org>. It is static and makes no third-party requests. Deploying needs no build step. The guides stay on the [docs site](https://ancientice.github.io/commerce-orchestrator-api/).
 
 | Path | What it is |
 |------|------------|
-| `public/` | Everything that is served |
+| `public/index.html` | All the text. Each section's `data-shot` names a camera shot |
+| `public/assets/harbour.js` | The 3D harbour: models, light, weather, and `SHOTS`, which says what each section shows |
+| `public/assets/three.js` | The parts of Three.js r186 the harbour uses (MIT), bundled from `src/three.js` |
+| `public/assets/harbour.jpg` | The still picture shown while the scene loads, or without WebGL |
 | `public/_headers` | Cloudflare Pages headers, including a Content Security Policy that blocks inline styles and scripts |
 | `scripts/check_site.py` | Checks links, anchors, SEO tags, CSP rules, and that the release and protocol versions match `Cargo.toml` and the main README |
 
@@ -15,7 +18,18 @@ python -m http.server 8098 --bind 127.0.0.1 --directory website/public
 python website/scripts/check_site.py
 ```
 
-The receipts in the hero show what the server returns for the demo catalog in [getting started](../docs/getting-started.md). If checkout behaviour or error codes change, update them.
+With reduced motion switched on, the scene moves only when the reader scrolls.
+
+If the harbour needs another part of Three.js, add it to `src/three.js` and bundle again, from this directory:
+
+```sh
+npm install --no-save three@0.186 esbuild
+npx esbuild src/three.js --bundle --minify --format=esm --legal-comments=inline --outfile=public/assets/three.js
+```
+
+## Keep it true
+
+The page says every standard is on its latest published version, and gives the date that was checked. When a standard publishes a new version, or the orchestrator moves to one, check them all again and update the versions, the "Not covered yet" lines (from the [conformance matrix](../docs/standards/conformance-matrix.md)) and the date. The amounts come from the demo catalog in [getting started](../docs/getting-started.md).
 
 ## Deploy
 

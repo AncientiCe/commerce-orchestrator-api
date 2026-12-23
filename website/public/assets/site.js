@@ -1,24 +1,32 @@
-// The receipt: each button shows one checkout outcome.
-const picks = [...document.querySelectorAll(".picks button")];
-for (const pick of picks) {
-  pick.addEventListener("click", () => {
-    for (const other of picks) {
-      const chosen = other === pick;
+import { start } from "./harbour.js";
+
+let harbour;
+try {
+  const still = matchMedia("(prefers-reduced-motion: reduce)").matches;
+  harbour = start(document.getElementById("world"), [...document.querySelectorAll("[data-shot]")], still);
+} catch (error) {
+  // No WebGL: the still picture behind the canvas stays, and every word is on the page.
+  console.warn("The 3D harbour could not start:", error.message);
+}
+
+const offers = [...document.querySelectorAll("[data-pay]")];
+for (const offer of offers) {
+  offer.addEventListener("click", () => {
+    for (const other of offers) {
+      const chosen = other === offer;
       other.setAttribute("aria-pressed", String(chosen));
-      const receipt = document.getElementById(other.getAttribute("aria-controls"));
-      receipt.hidden = !chosen;
-      receipt.classList.add("feed");
+      document.getElementById(`pay-${other.dataset.pay}`).hidden = !chosen;
     }
+    harbour?.pay(offer.dataset.pay === "wrong");
   });
 }
 
-// Copy buttons exist only where the browser can copy.
+// Copying needs a secure page, so the button appears only where it works.
 if (navigator.clipboard) {
   for (const block of document.querySelectorAll(".cmd")) {
     const button = document.createElement("button");
     button.type = "button";
     button.textContent = "Copy";
-    button.setAttribute("aria-describedby", block.querySelector("h3").id);
     button.addEventListener("click", async () => {
       try {
         await navigator.clipboard.writeText(block.querySelector("code").textContent);
