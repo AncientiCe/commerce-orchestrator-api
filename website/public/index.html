@@ -1,0 +1,220 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Commerce Orchestrator | Agent checkout for the APIs you already run</title>
+<meta name="description" content="An open-source Rust service that lets AI shopping agents check out over UCP, ACP, A2A and MCP, against your existing catalog, pricing, tax and payment APIs.">
+<meta name="robots" content="index, follow, max-image-preview:large">
+<link rel="canonical" href="https://commerce.icegaming.org/">
+<meta name="theme-color" content="#ffd21f">
+<meta name="color-scheme" content="light">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Commerce Orchestrator">
+<meta property="og:url" content="https://commerce.icegaming.org/">
+<meta property="og:title" content="Let AI agents check out against the APIs you already run">
+<meta property="og:description" content="One open-source Rust service between shopping agents and your catalog, pricing, tax, geo, payment and receipt backends.">
+<meta property="og:image" content="https://commerce.icegaming.org/assets/og.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="Commerce Orchestrator, with a till receipt for two T-shirts, total 55.00 US dollars, paid">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="/assets/favicon.svg" type="image/svg+xml">
+<link rel="manifest" href="/site.webmanifest">
+<link rel="stylesheet" href="/assets/site.css">
+<script src="/assets/site.js" defer></script>
+<script type="application/ld+json">{"@context": "https://schema.org", "@graph": [
+{"@type": "WebSite", "@id": "https://commerce.icegaming.org/#website", "name": "Commerce Orchestrator", "url": "https://commerce.icegaming.org/", "inLanguage": "en", "publisher": {"@id": "https://icegaming.org/#org"}},
+{"@type": "Organization", "@id": "https://icegaming.org/#org", "name": "iCeGaming.org", "url": "https://icegaming.org"},
+{"@type": "SoftwareApplication", "@id": "https://commerce.icegaming.org/#software", "name": "Commerce Orchestrator", "url": "https://commerce.icegaming.org/", "applicationCategory": "DeveloperApplication", "operatingSystem": "Linux", "softwareVersion": "0.14.1", "license": "https://opensource.org/license/mit", "sameAs": "https://github.com/AncientiCe/commerce-orchestrator-api", "description": "Open-source middleware that lets AI shopping agents check out against existing commerce APIs.", "offers": {"@type": "Offer", "price": "0", "priceCurrency": "USD"}, "publisher": {"@id": "https://icegaming.org/#org"}}
+]}</script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+
+<header class="top">
+  <a class="brand" href="/"><svg viewBox="0 0 32 32" aria-hidden="true"><path d="M6 2h20v28l-4-3-3 3-3-3-3 3-3-3-4 3z" fill="#17140c"/><path d="M11 9h10M11 14h10M11 19h5" stroke="#ffd21f" stroke-width="2.4"/></svg>Commerce Orchestrator</a>
+  <nav aria-label="Primary">
+    <a href="#fit">How it fits</a>
+    <a href="#checkout">Checkout</a>
+    <a href="#start">Quick start</a>
+    <a href="#production">Production</a>
+    <a href="https://ancientice.github.io/commerce-orchestrator-api/">Docs</a>
+    <a href="https://github.com/AncientiCe/commerce-orchestrator-api">GitHub</a>
+  </nav>
+</header>
+
+<main id="main">
+<section class="hero">
+  <div class="pitch">
+    <h1>Let AI agents check out against the APIs you already run</h1>
+    <p class="lede">Commerce Orchestrator is one open-source Rust service. Shopping agents talk to it in their own protocols, and it talks plain HTTP to your catalog, pricing, tax, geo, payment and receipt backends.</p>
+    <p class="cta">
+      <a class="btn" href="#start">Run it locally</a>
+      <a class="btn line" href="https://github.com/AncientiCe/commerce-orchestrator-api">View the source</a>
+    </p>
+  </div>
+
+  <div class="till">
+    <div class="picks" role="group" aria-label="Choose what the agent sends">
+      <button type="button" aria-pressed="true" aria-controls="r-paid">Exact total</button>
+      <button type="button" aria-pressed="false" aria-controls="r-wrong">Wrong amount</button>
+      <button type="button" aria-pressed="false" aria-controls="r-again">Sent twice</button>
+      <button type="button" aria-pressed="false" aria-controls="r-stale">Cart changed</button>
+    </div>
+    <div class="slot" aria-live="polite">
+      <article class="receipt" id="r-paid">
+        <h2>Agent pays 55.00</h2>
+        <dl class="items"><dt>2 × Demo T-shirt</dt><dd>50.00</dd><dt>Tax</dt><dd>5.00</dd><dt>Total USD</dt><dd>55.00</dd></dl>
+        <dl class="calls"><dt>Reprice, tax, geo</dt><dd>checked</dd><dt>Authorize, capture</dt><dd>called</dd><dt>Order, receipt</dt><dd>created</dd></dl>
+        <p class="stamp">Paid</p>
+        <p class="code">200 completed, captured</p>
+      </article>
+      <article class="receipt bad" id="r-wrong" hidden>
+        <h2>Agent pays 54.00</h2>
+        <dl class="items"><dt>2 × Demo T-shirt</dt><dd>50.00</dd><dt>Tax</dt><dd>5.00</dd><dt>Total USD</dt><dd>55.00</dd></dl>
+        <dl class="calls"><dt>Reprice, tax, geo</dt><dd>checked</dd><dt>Authorize, capture</dt><dd>not called</dd><dt>Order, receipt</dt><dd>none</dd></dl>
+        <p class="stamp">Refused</p>
+        <p class="code">422 AMOUNT_MISMATCH</p>
+      </article>
+      <article class="receipt" id="r-again" hidden>
+        <h2>Same request, same key</h2>
+        <dl class="items"><dt>2 × Demo T-shirt</dt><dd>50.00</dd><dt>Tax</dt><dd>5.00</dd><dt>Total USD</dt><dd>55.00</dd></dl>
+        <dl class="calls"><dt>Reprice, tax, geo</dt><dd>not called</dd><dt>Authorize, capture</dt><dd>not called</dd><dt>Order, receipt</dt><dd>the first ones</dd></dl>
+        <p class="stamp">Paid once</p>
+        <p class="code">200 original result</p>
+      </article>
+      <article class="receipt bad" id="r-stale" hidden>
+        <h2>Cart moved to version 3</h2>
+        <dl class="items"><dt>2 × Demo T-shirt</dt><dd>50.00</dd><dt>Tax</dt><dd>5.00</dd><dt>Total USD</dt><dd>55.00</dd></dl>
+        <dl class="calls"><dt>Reprice, tax, geo</dt><dd>not called</dd><dt>Authorize, capture</dt><dd>not called</dd><dt>Order, receipt</dt><dd>none</dd></dl>
+        <p class="stamp">Refused</p>
+        <p class="code">409 CART_VERSION_CONFLICT</p>
+      </article>
+    </div>
+    <p class="note">Results from the built-in demo catalog and mock providers.</p>
+  </div>
+</section>
+
+<section class="band" id="fit">
+  <h2>Every agent protocol meets one cart and one checkout</h2>
+  <p class="intro">Each protocol has its own discovery document, message shapes and signatures, and they revise every few months. That work stays in the orchestrator. Your side is six small HTTP services.</p>
+  <div class="map">
+    <div>
+      <h3>Agents speak</h3>
+      <ul class="tags">
+        <li><b>UCP</b><code data-spec>2026-08-25</code><span>Cart, checkout, catalog, orders and fulfillment</span></li>
+        <li><b>ACP</b><code data-spec>2026-04-17</code><span>Checkout sessions, carts, delegated payment</span></li>
+        <li><b>A2A</b><code data-spec>1.0</code><span>Agent Card, messages and streaming</span></li>
+        <li><b>MCP</b><code data-spec>2026-07-28</code><span>Tools for cart, checkout, catalog and orders</span></li>
+        <li><b>AP2</b><code data-spec>0.2</code><span>Mandate verification on checkout</span></li>
+        <li><b>MPP</b><code data-spec>draft-httpauth-payment-01</code><span>402 payment challenge, credential and receipt</span></li>
+      </ul>
+    </div>
+    <div class="core">
+      <h3>Commerce Orchestrator</h3>
+      <ul>
+        <li>One cart and checkout model</li>
+        <li>Signed requests, responses and webhooks (<span data-spec>RFC 9421</span>)</li>
+        <li>Idempotency across replicas</li>
+        <li>Retries, circuit breakers, outbox</li>
+      </ul>
+    </div>
+    <div>
+      <h3>Your backends answer</h3>
+      <ul class="tags">
+        <li><b>Catalog</b><code>GET /items/{item_id}</code></li>
+        <li><b>Pricing</b><code>POST /prices/resolve</code></li>
+        <li><b>Tax</b><code>POST /tax/resolve</code></li>
+        <li><b>Geo</b><code>POST /geo/check</code></li>
+        <li><b>Payment</b><code>POST /authorize</code></li>
+        <li><b>Receipt</b><code>POST /receipts/generate</code></li>
+      </ul>
+    </div>
+  </div>
+  <p class="more">Coverage differs by protocol. The <a href="https://github.com/AncientiCe/commerce-orchestrator-api/blob/main/docs/standards/conformance-matrix.md">conformance matrix</a> marks each requirement as supported, optional or not supported yet. The <a href="https://github.com/AncientiCe/commerce-orchestrator-api/blob/main/docs/providers/README.md">provider API</a> has every endpoint your services expose, as an OpenAPI spec.</p>
+</section>
+
+<section class="band tint" id="checkout">
+  <h2>Checkout checks everything again before money moves</h2>
+  <p class="intro">It doesn't trust the cart the agent saw earlier. The same path runs for every protocol, so the rules around money live in one place.</p>
+  <ol class="steps">
+    <li><b>Claim the key</b><span>A repeated idempotency key gets the stored result.</span></li>
+    <li><b>Match the cart</b><span>Right tenant, and the version the agent saw.</span></li>
+    <li><b>Reprice</b><span>Prices, discounts and tax come fresh from your services.</span></li>
+    <li><b>Ask geo</b><span>A blocked destination stops the checkout.</span></li>
+    <li><b>Compare the amount</b><span>It must equal the new total exactly.</span></li>
+    <li class="money"><b>Authorize and capture</b><span>Your payment provider moves the money.</span></li>
+    <li class="money"><b>Create the order</b><span>With a receipt, and a signed webhook through the outbox.</span></li>
+  </ol>
+</section>
+
+<section class="band dark" id="start">
+  <div class="split">
+    <div>
+      <h2>A paid order on your machine, no setup</h2>
+      <p class="intro">Development mode comes with mock providers and a small demo catalog, so you can go from discovery to a receipt before connecting anything.</p>
+      <p class="cta"><a class="btn" href="https://ancientice.github.io/commerce-orchestrator-api/getting-started.html">Follow the ten-minute guide</a></p>
+    </div>
+    <div class="cmds">
+      <div class="cmd"><h3 id="c1">Start the server</h3>
+<pre tabindex="0" aria-labelledby="c1"><code>docker run --rm -p 8080:8080 \
+  -e ENV=development -e PERSISTENCE_PATH=/tmp/data \
+  ghcr.io/ancientice/commerce-orchestrator-api:0.14.1</code></pre></div>
+      <div class="cmd"><h3 id="c2">Discover the merchant, as an agent does</h3>
+<pre tabindex="0" aria-labelledby="c2"><code>curl -s localhost:8080/.well-known/ucp</code></pre></div>
+      <div class="cmd"><h3 id="c3">Find something to buy</h3>
+<pre tabindex="0" aria-labelledby="c3"><code>curl -s -X POST localhost:8080/api/v1/ucp/catalog/search \
+  -H 'content-type: application/json' \
+  -d '{"query":"tee"}'</code></pre></div>
+    </div>
+  </div>
+</section>
+
+<section class="band" id="production">
+  <h2>What you get in production, and what to weigh first</h2>
+  <div class="split even">
+    <div>
+      <h3>In place today</h3>
+      <ul class="plain">
+        <li><b>It refuses to start half-configured.</b> Without a database, API authentication, signing keys and all six backend URLs, the production server won't boot.</li>
+        <li><b>Replicas share PostgreSQL.</b> Idempotency claims, outbox and orders live in the database, so you can scale out.</li>
+        <li><b>Failures can be replayed.</b> Undelivered events go to a dead-letter store, with replay and payment reconciliation.</li>
+        <li><b>Operations files are included.</b> Kubernetes manifests, Prometheus metrics, a Grafana dashboard and <a href="https://github.com/AncientiCe/commerce-orchestrator-api/blob/main/docs/runbooks/README.md">runbooks</a>.</li>
+      </ul>
+    </div>
+    <div>
+      <h3>Before you commit</h3>
+      <ul class="plain">
+        <li><b>It is pre-1.0.</b> Minor versions can change behaviour. The <a href="https://github.com/AncientiCe/commerce-orchestrator-api/blob/main/CHANGELOG.md">changelog</a> says what changed and how to upgrade.</li>
+        <li><b>Your services may need an adapter.</b> If their shapes differ from the provider API, put a thin layer in front.</li>
+        <li><b>You run the staging checks.</b> <a href="https://github.com/AncientiCe/commerce-orchestrator-api/blob/main/docs/plug-and-deploy.md">Plug and deploy</a> ends with a checklist to finish before real orders.</li>
+        <li><b>One protocol may not need this.</b> If you'll only ever support one, building it into an existing service can be simpler.</li>
+      </ul>
+    </div>
+  </div>
+</section>
+
+<section class="band tint" id="faq">
+  <h2>Common questions</h2>
+  <div class="faq">
+    <details><summary>Is it a storefront or a payment processor?</summary><p>Neither. It holds no catalog, prices or tax rules, and it never moves money itself. It calls your services and your payment provider for those.</p></details>
+    <details><summary>Does it see card data?</summary><p>A normal checkout carries a token or reference issued by your payment provider, and the orchestrator passes it on. Carts can hold a customer's name, email and shipping address, which are stored in your database and redacted in logs. <a href="https://github.com/AncientiCe/commerce-orchestrator-api/blob/main/SECURITY.md">Read the security notes</a>.</p></details>
+    <details><summary>How do my backends authenticate it?</summary><p>Each one can use bearer tokens, API keys, OAuth 2.0 client credentials or mutual TLS, set separately.</p></details>
+    <details><summary>Can I use it commercially?</summary><p>Yes. It is licensed under <a href="https://github.com/AncientiCe/commerce-orchestrator-api/blob/main/LICENSE-MIT">MIT</a> or <a href="https://github.com/AncientiCe/commerce-orchestrator-api/blob/main/LICENSE-APACHE">Apache-2.0</a>, whichever you prefer, and you can keep your changes private.</p></details>
+    <details><summary>Where do I ask for help?</summary><p>Open an <a href="https://github.com/AncientiCe/commerce-orchestrator-api/issues">issue on GitHub</a>. Report security problems privately, as SECURITY.md describes.</p></details>
+  </div>
+</section>
+</main>
+
+<footer>
+  <p><b>Commerce Orchestrator</b><br>An open-source project by <a href="https://icegaming.org">iCeGaming.org</a></p>
+  <nav aria-label="Footer">
+    <a href="https://ancientice.github.io/commerce-orchestrator-api/">Documentation</a>
+    <a href="https://github.com/AncientiCe/commerce-orchestrator-api">GitHub</a>
+    <a href="https://github.com/AncientiCe/commerce-orchestrator-api/releases">Releases</a>
+    <a href="https://github.com/AncientiCe/commerce-orchestrator-api/blob/main/SECURITY.md">Security</a>
+  </nav>
+</footer>
+</body>
+</html>

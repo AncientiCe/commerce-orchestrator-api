@@ -1,0 +1,10 @@
+{
+  "name": "Commerce Orchestrator",
+  "short_name": "Commerce",
+  "description": "Agent checkout for the commerce APIs you already run.",
+  "start_url": "/",
+  "display": "browser",
+  "background_color": "#ffd21f",
+  "theme_color": "#ffd21f",
+  "icons": [{ "src": "/assets/favicon.svg", "sizes": "any", "type": "image/svg+xml" }]
+}

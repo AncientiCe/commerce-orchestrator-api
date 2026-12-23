@@ -79,7 +79,12 @@ fn pinned_image_tags(text: &str) -> Vec<String> {
 #[test]
 fn install_docs_pin_the_published_release_image() {
     let version = env!("CARGO_PKG_VERSION");
-    for doc in ["README.md", "deploy/README.md", "docs/plug-and-deploy.md"] {
+    for doc in [
+        "README.md",
+        "deploy/README.md",
+        "docs/plug-and-deploy.md",
+        "website/public/index.html",
+    ] {
         let text = repo_file(doc);
         assert!(
             !text.contains("your-registry/"),
